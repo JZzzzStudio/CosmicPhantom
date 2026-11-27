@@ -2,12 +2,12 @@
 /**
  * arrival-check.js - read-only new-machine arrival inspection.
  *
- * It checks the portable package, continuity capsule, optional HostG home,
- * and watcher pause state. It never starts MCP/watcher, edits config, or opens
- * the production database for writing.
+ * It checks the portable package and continuity capsule. It never starts
+ * MCP or background processes, edits configuration, or opens the production
+ * database for writing.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { loadCurrentState } from "./current-state.js";
@@ -41,7 +41,7 @@ function fileText(root, relative) {
   try { return readFileSync(join(root, relative), "utf8"); } catch { return ""; }
 }
 
-export function inspectArrival(root, hostgHome) {
+export function inspectArrival(root) {
   const checks = [];
   const missing = REQUIRED.filter(relative => !existsSync(join(root, relative)));
   checks.push(check("required-assets", missing.length === 0, missing.length ? missing : "all required assets present"));
@@ -57,12 +57,6 @@ export function inspectArrival(root, hostgHome) {
   let resumeJson = null;
   try { resumeJson = JSON.parse(resume); } catch {}
   checks.push(check("resume-manifest", resumeJson?.status === "fresh", resumeJson?.status || "missing or invalid", resumeJson?.status === "fresh" ? "pass" : "warning"));
-  const dbRef = fileText(root, "state-db-path.txt").replace(/^\uFEFF/, "").trim();
-  // HostG 已废弃（用户决策 2026-08-12）：state-db-path.txt 为废弃标记或指向不存在路径 → warning 而非 fail
-  const hostgDeprecated = !dbRef || /废弃|deprecated/i.test(dbRef);
-  checks.push(check("state-db-path", hostgDeprecated || (isAbsolute(dbRef) && existsSync(dbRef)), dbRef || "not configured (HostG retired)", hostgDeprecated ? "warning" : "fail"));
-  const paused = existsSync(join(root, ".watch-paused"));
-  checks.push(check("watcher-pause", !paused, paused ? ".watch-paused present; automatic watcher launch is intentionally paused" : "automatic launch not paused", paused ? "warning" : "pass"));
   // 项目根校验（ADR-001 层2，2026-08-12）：目录存在 + 身份证 rootId 与真源登记一致 + version 文件存在
   try {
     const regText = fileText(root, "project-root.json");
@@ -95,23 +89,13 @@ export function inspectArrival(root, hostgHome) {
       }
     }
   } catch { checks.push(check("sources.json", false, "未配置实例 sources.json；仅检查代码仓模板", "warning")); }
-  if (hostgHome) {
-    const user = join(hostgHome, "memories", "USER.md");
-    const config = join(hostgHome, "config.yaml");
-    const userText = fileText(hostgHome, "memories/USER.md");
-    const configText = fileText(hostgHome, "config.yaml");
-    checks.push(check("hostg-user", existsSync(user) && /cosmic-phantom|回复|规则/.test(userText), user));
-    checks.push(check("hostg-mcp-registration", existsSync(config) && /mcp-server[\\/]index\.js/.test(configText), config));
-  } else {
-    checks.push(check("hostg-home", false, "not checked; pass --hostg-home <path>", "warning"));
-  }
   const failures = checks.filter(item => !item.ok && item.severity === "fail");
-  return { ok: failures.length === 0, root: resolve(root), hostgHome: hostgHome || null, checks };
+  return { ok: failures.length === 0, root: resolve(root), checks };
 }
 
 function main() {
   const root = arg("--root") || join(homedir(), ".cosmic-phantom");
-  const result = inspectArrival(root, arg("--hostg-home"));
+  const result = inspectArrival(root);
   output(result);
   process.exitCode = result.ok ? 0 : 1;
 }

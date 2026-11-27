@@ -85,7 +85,9 @@
         "--experimental-sqlite",
         "<USER_HOME>/.cosmic-phantom/hosta-flush.cjs",
         "--root",
-        "<USER_HOME>/.cosmic-phantom"
+        "<USER_HOME>/.cosmic-phantom",
+        "--hosta-db",
+        "<USER_HOME>/.hosta/cli/db/db.sqlite"
        ],
        "timeoutMs": 20000
       }
