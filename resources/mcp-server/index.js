@@ -238,7 +238,7 @@ function verifyMemory() {
 }
 
 function getCurrentState() {
-  return text(JSON.stringify(loadCurrentState(process.env.CP_CURRENT_ROOT || ROOT), null, 2));
+  return text(JSON.stringify(loadCurrentState(ROOT), null, 2));
 }
 
 function getRecoveryContext() {
@@ -251,7 +251,7 @@ function updateCurrentStateTool(params) {
   if (!Number.isInteger(params.expectedRevision) || params.expectedRevision < 0) return text("expectedRevision 必须是非负整数", true);
   if (!params.patch || typeof params.patch !== "object" || Array.isArray(params.patch)) return text("patch 必须是对象", true);
   try {
-    const state = updateCurrentState(process.env.CP_CURRENT_ROOT || ROOT, params.patch, {
+    const state = updateCurrentState(ROOT, params.patch, {
       expectedRevision: params.expectedRevision,
       actor: params.actor || "mcp-agent",
       source: params.source || "MCP explicit update",

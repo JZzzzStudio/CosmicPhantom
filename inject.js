@@ -93,6 +93,13 @@ function main() {
   const get = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
   const hint = get("--hint") || "";
   const lens = get("--lens") || "";
+  const scope = get("--scope");
+  if (args.includes("--scope") && !["global", "workspace"].includes(scope)) {
+    process.stderr.write("--scope 仅支持 global 或 workspace\n");
+    process.exitCode = 1;
+    return;
+  }
+  const identityOptions = { scope: scope || ((get("--domain") || args.includes("--cross-domain")) ? "workspace" : "global") };
   const config = loadInjectConfig(ROOT);
   const topValue = Number(get("--top"));
   const top = Number.isInteger(topValue) && topValue > 0 ? Math.min(topValue, 50) : config.memoryTop;
@@ -106,7 +113,7 @@ function main() {
     root: ROOT,
     domain: get("--domain"),
     crossDomain: args.includes("--cross-domain"),
-    scope: get("--scope"),
+    scope,
     top,
     snippetBytes: Math.max(160, Math.floor(config.memoryBytes / Math.max(1, top))),
   };
@@ -118,7 +125,7 @@ function main() {
   function renderInject(result) {
     try {
       if (result.domain_fallback) process.stderr.write(`⚠️ 三域检索已回退到旧记忆（${result.domain_fallback.reason}）\n`);
-      const card = buildIdentityCard(ROOT);
+      const card = buildIdentityCard(ROOT, identityOptions);
       const recovery = renderRecovery(ROOT, config.recoveryBytes);
       const items = result.results.map(item => ({ status: item.status, title: item.title, path: item.path, snippet: item.snippet, domain: item.meta?.lane === "domain" ? item.meta.domain : undefined }));
       const memoryBlock = INJECT_BLOCK(items, buildMeta(), config.memoryBytes);
@@ -136,7 +143,7 @@ function main() {
       }
       process.stdout.write(`${card.text}\n${lensBlock}${recovery}\n${memoryBlock}`);
     } catch (error) {
-      const card = buildIdentityCard(ROOT);   // 身份卡失败自带 error 标记
+      const card = buildIdentityCard(ROOT, identityOptions);
       process.stdout.write(`${card.text}\n<!-- inject-error: ${String(error.message || error).replace(/</g, "&lt;")} -->\n`);
     }
   }

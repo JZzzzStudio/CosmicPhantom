@@ -26,10 +26,10 @@ function check(label, test) {
     console.error(`[FAIL] ${label}`);
   }
 }
-function run(script, args, { instance = root, input } = {}) {
+function run(script, args, { instance = root, input, extraEnv = {} } = {}) {
   const { error, status, stdout, stderr } = spawnSync(process.execPath,
     ["--experimental-sqlite", script, ...args], {
-      cwd, env: { ...packedEnv, CP_ROOT: instance, CP_SOURCE_ROOT: "synthetic-privacy-egress" },
+      cwd, env: { ...packedEnv, CP_ROOT: instance, CP_SOURCE_ROOT: "synthetic-privacy-egress", ...extraEnv },
       input, encoding: "utf8", timeout: 60000, windowsHide: true,
     });
   requireThat(!error && (status === 0 || status === 1));
@@ -72,18 +72,22 @@ function unavailable(result, markers) {
   noMarkers(result.wire, markers);
   requireThat(result.data?.ok === false && result.data.code === "SOURCE_UNAVAILABLE");
 }
-function mcpRecall(query) {
+function mcpTool(name, args, { launchArgs = [], extraEnv = {} } = {}) {
   const input = [
     { id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "privacy-test", version: "1" } } },
     { method: "notifications/initialized" },
-    { id: 2, method: "tools/call", params: { name: "recall_memory", arguments: { query } } },
+    { id: 2, method: "tools/call", params: { name, arguments: args } },
   ].map(message => JSON.stringify({ jsonrpc: "2.0", ...message })).join("\n") + "\n";
-  const result = success(run(join(engine, "resources", "mcp-server", "index.js"), [], { input }));
+  const result = success(run(join(engine, "resources", "mcp-server", "index.js"), launchArgs, { input, extraEnv }));
   const replies = result.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
   const reply = replies.find(row => row.id === 2);
   requireThat(replies.some(row => row.id === 1 && row.result?.capabilities?.tools));
   requireThat(!reply?.error && !reply?.result?.isError && reply?.result?.content?.[0]?.type === "text");
-  const data = JSON.parse(reply.result.content[0].text);
+  return { wire: result.wire, text: reply.result.content[0].text };
+}
+function mcpRecall(query) {
+  const result = mcpTool("recall_memory", { query });
+  const data = JSON.parse(result.text);
   requireThat(Array.isArray(data.results) && !data.domain_fallback);
   return { wire: result.wire, text: JSON.stringify(data.results) };
 }
@@ -205,7 +209,15 @@ try {
 
   const legacy = success(json(cli("candidate", "add", legacyBody, "--kind", "decision", "--scope", "global",
     "--source-ref", redacted.ref, "--confidence", "1"))).data;
-  requireThat(success(json(cli("candidate", "confirm", legacy.candidate_id))).data.confirmed === 1);
+  const legacyConfirmation = success(json(cli("candidate", "confirm", legacy.candidate_id))).data;
+  requireThat(legacyConfirmation.confirmed === 1);
+  const legacyMemoryId = legacyConfirmation.items[0].active_memory_id;
+  requireThat(Boolean(legacyMemoryId));
+  const numericRef = `events.db:${purged.row.instance.slice(0, 8)}:${purged.row.mid}`;
+  const numericBody = "legacynumericfixture";
+  const numeric = success(json(cli("candidate", "add", numericBody, "--kind", "decision", "--scope", "global",
+    "--source-ref", numericRef, "--confidence", "1"))).data;
+  requireThat(success(json(cli("candidate", "confirm", numeric.candidate_id))).data.confirmed === 1);
   check("workspace provenance cannot create a global candidate", () => {
     const db = new DatabaseSync(database, { readOnly: true });
     let row;
@@ -225,6 +237,15 @@ try {
     requireThat(result.data.stream[0].sensitive === true);
     noMarkers(result.wire, [metadataValue]);
   });
+  check("before / legacy card with a standard anchor expands the anchor only", () => {
+    const result = success(json(cli("expand", "--memory", legacyMemoryId)));
+    requireThat(result.data.mode === "evt" && result.data.stream.length === 1 && result.data.stream[0].anchor === true);
+    requireThat(result.wire.includes(redacted.raw));
+    noMarkers(result.wire, [neighbor, scopedNeighbor]);
+  });
+  check("before / a resolved numeric legacy reference remains searchable", () => {
+    requireThat(retrieval.search(numericBody).text.includes(numericBody));
+  });
   check("legacy active-card title and first line enter ordinary reads before redaction", () => {
     requireThat(retrieval.search(legacyBody).text.includes(legacyBody));
     requireThat(success(cli("inject", "--hint", "unrelatedtopic")).stdout.includes(legacyBody));
@@ -233,6 +254,88 @@ try {
   setupStep = "build the event index before transitions";
   requireThat(success(events("index")).data.ok === true);
   const find = f => success(events("find", "--path", f.path));
+  setupStep = "populate legacy scope controls and two isolated state roots";
+  const legacyWorkspace = "legacyworkspacefixture";
+  const firstState = "boundinstancestatefixture";
+  const otherState = "differentinstancestatefixture";
+  const ownDate = redacted.date;
+  const datedCards = [
+    { id: "20260113-9001", date: ownDate, sourceDir: "daily/", body: "legacydatedredactionfixture" },
+    { id: "20260110-9001", date: purged.date, sourceDir: "distilled/daily-", body: "legacydatedpurgefixture" },
+    { id: "20260115-9001", date: "2026-01-15", sourceDir: "daily/", body: "legacydatedcontrolfixture" },
+  ];
+  for (const { id, date, sourceDir, body } of datedCards) {
+    writeFileSync(join(root, "memories", `${id}.md`),
+      `---\nid: ${id}\ncreated: ${date}T12:00:00+00:00\nsource: ${sourceDir}${date}.md\nscope: global\nstatus: 🟢当前\ntitle: ${body}\n---\n${body}\n`);
+  }
+  check("before / date-only copies are findable", () => {
+    for (const { body } of datedCards) requireThat(retrieval.search(body).text.includes(body));
+  });
+  writeFileSync(join(root, "memories", "20260113-9002.md"),
+    `---\nid: 20260113-9002\ncreated: ${ownDate}T12:00:00+00:00\nsource: manual:scope-control\nscope: workspace\nstatus: 🟢当前\n---\n${legacyWorkspace}\n`);
+  success(json(cli("view", "init")));
+  const currentView = () => success(json(cli("view", "show", "current")));
+  check("global current view / only global active cards", () => {
+    const result = currentView();
+    requireThat(result.data.body.includes(legacyBody));
+    noMarkers(result.wire, [legacyWorkspace]);
+  });
+  const unrelated = join(sandbox, "another-instance");
+  mkdirSync(unrelated);
+  for (const [instance, objective] of [[root, firstState], [unrelated, otherState]]) {
+    const result = success(json(run(join(engine, "current-state.js"), ["update", "--root", instance, "--expected-revision", "0"], {
+      instance, input: JSON.stringify({ objective }),
+    })));
+    requireThat(result.wire.includes(objective));
+  }
+  const selectedRoot = { launchArgs: ["--root", root], extraEnv: { CP_ROOT: unrelated, CP_CURRENT_ROOT: unrelated } };
+  check("injection / global scope excludes workspace card from entire output", () => {
+    const result = success(cli("inject", "--hint", legacyWorkspace, "--scope", "global", "--bm25-only"));
+    requireThat(result.wire.includes(legacyBody));
+    noMarkers(result.wire, [legacyWorkspace]);
+  });
+  check("injection / workspace scope excludes global card from entire output", () => {
+    const result = success(cli("inject", "--hint", legacyWorkspace, "--scope", "workspace", "--bm25-only"));
+    requireThat(result.wire.includes(legacyWorkspace));
+    noMarkers(result.wire, [legacyBody]);
+  });
+  check("injection / default identity card does not preload a workspace card", () => {
+    const result = success(cli("inject", "--hint", "unrelatedtopic", "--bm25-only"));
+    requireThat(result.wire.includes(legacyBody));
+    noMarkers(result.wire, [legacyWorkspace]);
+  });
+  check("explicit domain / default workspace scope also bounds the compatibility lane", () => {
+    const global = success(json(cli("search", legacyBody, "--domain", "project", "--bm25-only")));
+    const workspace = success(json(cli("search", legacyWorkspace, "--domain", "project", "--bm25-only")));
+    noMarkers(global.wire, [legacyBody]);
+    requireThat(workspace.data.results.some(result => result.id === "20260113-9002"));
+  });
+  for (const [command, args] of [["search", [legacyWorkspace]], ["recall", [legacyWorkspace]], ["inject", ["--hint", legacyWorkspace]]]) {
+    check(`${command} / invalid scope refuses output`, () => {
+      const result = cli(command, ...args, "--bm25-only", "--scope", "invalid");
+      requireThat(result.status === 1 && result.wire.includes("INVALID_SCOPE"));
+      noMarkers(result.wire, [legacyWorkspace]);
+    });
+  }
+  check("legacy date expansion / global card only opens global evidence", () => {
+    const result = success(json(cli("expand", "--memory", "20260113-9001")));
+    requireThat(result.data.sessions.some(session => session.session === redacted.event.session_id));
+    requireThat(result.data.sessions.find(session => session.session === redacted.event.session_id).events === 2);
+  });
+  check("legacy date expansion / mismatched scope fails", () => {
+    const result = json(cli("expand", "--memory", "20260113-9001", "--scope", "workspace"));
+    requireThat(result.data.code === "INVALID_SCOPE");
+    noMarkers(result.wire, [scopedNeighbor]);
+  });
+  check("MCP / selected root overrides a second root for state read and update", () => {
+    const read = mcpTool("get_current_state", {}, selectedRoot);
+    requireThat(JSON.parse(read.text).objective === firstState);
+    noMarkers(read.wire, [otherState]);
+    const edited = mcpTool("update_current_state", { expectedRevision: 1, patch: { summary: "withinselectedroot" } }, selectedRoot);
+    requireThat(JSON.parse(edited.text).state.objective === firstState);
+    requireThat(JSON.parse(readFileSync(join(unrelated, "current-state.json"), "utf8")).revision === 1);
+  });
+
   check("before / candidate list includes pending event-derived records", () => {
     const list = success(candidateList()).data.candidates;
     requireThat(allFixtures.every(f => list.some(row => row.candidate_id === f.pending.id && row.review_status === "pending")));
@@ -273,11 +376,56 @@ try {
     requireThat(legacyProjectionPreview(redacted).data.generated.length > 0);
   });
 
+  setupStep = "capture synthetic pre-withdrawal snapshot";
+  const earlier = join(sandbox, "pre-withdrawal-instance");
+  mkdirSync(earlier);
+  const checkpoint = new DatabaseSync(database);
+  try { checkpoint.exec("PRAGMA wal_checkpoint(TRUNCATE)"); }
+  finally { checkpoint.close(); }
+  copyFileSync(database, join(earlier, "events.db"));
+  cpSync(join(root, "domains"), join(earlier, "domains"), { recursive: true });
+
   setupStep = "apply redaction and separate date-bounded logical purge";
   requireThat(success(events("redact", "--instance", redacted.row.instance, "--mid", String(redacted.row.mid), "--reason", "synthetic redaction")).data.ok === true);
   const purge = success(events("purge", "--before", "2026-01-12", "--confirm", "--reason", "synthetic logical purge")).data;
   requireThat(purge.purged === 1 && purge.appendOnly === true);
 
+  check("after / candidate actions cannot echo the withdrawn body", () => {
+    unavailable(candidate("classify", redacted.pending.id, "--domain", "preference", ...auth), blocked);
+    unavailable(candidate("edit", redacted.pending.id, "--content", "synthetic replacement", ...auth), blocked);
+    unavailable(candidate("defer", redacted.pending.id, ...auth), blocked);
+    unavailable(candidate("resume", redacted.pending.id, ...auth), blocked);
+  });
+  check("after / recovery capsule and no-query recall use current instance state only", () => {
+    const capsule = success(cli("resume", "render"));
+    const recall = success(json(cli("recall")));
+    const mcp = mcpTool("get_recovery_context", {}, selectedRoot);
+    for (const result of [capsule, recall, mcp]) {
+      requireThat(result.wire.includes(firstState));
+      noMarkers(result.wire, [...blocked, otherState]);
+    }
+  });
+  check("withdrawal boundary / an older independent snapshot still has the old state", () => {
+    const code = ["search", redacted.word, "--bm25-only"];
+    requireThat(success(json(run(join(engine, "memory-cli.js"), code, { instance: earlier }))).wire.includes(redacted.active));
+    noMarkers(success(json(cli(...code))).wire, blocked);
+  });
+  check("after / date-only copies are withheld on affected days", () => {
+    const [redactedCopy, purgedCopy, unaffected] = datedCards;
+    for (const { id, body } of [redactedCopy, purgedCopy]) {
+      for (const read of Object.values(retrieval)) noMarkers(read(body).wire, [body]);
+      const expanded = json(cli("expand", "--memory", id));
+      requireThat(expanded.data.code === "SOURCE_UNAVAILABLE");
+      noMarkers(expanded.wire, blocked);
+    }
+    const listed = mcpTool("list_memories", { scope: "global" });
+    noMarkers(listed.wire, [redactedCopy.body, purgedCopy.body]);
+    requireThat(listed.wire.includes(unaffected.body));
+    requireThat(retrieval.search(unaffected.body).text.includes(unaffected.body));
+    const view = currentView();
+    noMarkers(view.wire, [redactedCopy.body, purgedCopy.body, legacyBody, legacyWorkspace]);
+    requireThat(view.data.body.includes(unaffected.body));
+  });
   check("after / old daily projection cannot reintroduce a withdrawn decision", () => {
     for (const f of targets) {
       const result = legacyProjectionPreview(f);
@@ -332,6 +480,10 @@ try {
   check("redaction after / legacy body hidden in recall, search and full injection", () => {
     for (const read of Object.values(retrieval)) noMarkers(read(legacyBody).wire, [legacyBody]);
     noMarkers(success(cli("inject", "--hint", "unrelatedtopic")).wire, [legacyBody]);
+  });
+  check("purge after / resolved numeric legacy reference cannot return the card", () => {
+    for (const read of Object.values(retrieval)) noMarkers(read(numericBody).wire, [numericBody]);
+    noMarkers(mcpTool("list_memories", { scope: "global" }).wire, [numericBody]);
   });
   check("redaction after / legacy confirm retry rechecks source", () => {
     const retried = json(cli("candidate", "confirm", legacy.candidate_id));

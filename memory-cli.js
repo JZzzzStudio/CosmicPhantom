@@ -2012,7 +2012,7 @@ function renderCurrentView() {
   const groups = {};
   for (const e of visibleLegacyEntries(ROOT, listMemoryEntries(MEM_DIR))) {
     const meta = e.meta;
-    if (meta.status && !meta.status.includes("当前")) continue;
+    if ((meta.scope || "global") !== "global" || meta.status !== "🟢当前") continue;
     const body = e.raw.replace(/^---[\s\S]*?\n---\s*/, "").replace(/\s+/g, " ").slice(0, 80);
     const type = meta.type || "其它";
     (groups[type] = groups[type] || []).push({ id: e.id, body });
@@ -2052,7 +2052,7 @@ function cmdView(args) {
     mkdirSync(VIEWS_DIR, { recursive: true });
     const f = join(VIEWS_DIR, "current.json");
     if (existsSync(f)) return out({ created: false, error: "current.json 已存在" });
-    writeFileSync(f, JSON.stringify({ name: "current", description: "当前状态卡：所有 🟢当前 记忆条目按类型聚合（对齐 Macro ai_projection 个人视图）", renderer: "current", expiryDays: 7 }, null, 2));
+    writeFileSync(f, JSON.stringify({ name: "current", description: "全局 🟢当前 旧版记忆条目按类型聚合", renderer: "current", expiryDays: 7 }, null, 2));
     return out({ created: true, file: f });
   }
   const name = sub === "show" || sub === "refresh" ? args[1] : null;
@@ -2592,6 +2592,10 @@ if (WRITE_CMDS.has(cmd) && MODE !== "instance" && !candidateDistillDryRun && !do
   process.exit(1);
 }
 const get = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
+if (["search", "recall", "inject"].includes(cmd) && args.includes("--scope") && !["global", "workspace"].includes(get("--scope"))) {
+  out({ ok: false, code: "INVALID_SCOPE", error: "--scope 仅支持 global 或 workspace" });
+  process.exit(1);
+}
 function positiveInt(value, fallback, max) {
   const number = Number(value);
   return Number.isInteger(number) && number > 0 ? Math.min(number, max) : fallback;
@@ -2748,16 +2752,28 @@ switch (cmd) {
     if (!hit) { out({ error: "记忆条目未命中", memory: q, hint: "传条目 id（如 20260807-0001）、文件名或路径" }); break; }
     if (all.filter(e => e.id === hit.id).length > 1) { out({ error: "同 id 条目多张（需唯一），人工裁决", id: hit.id }); break; }
     const meta = hit.meta;
-    if (!sourcesVisible(sourceVisibility(ROOT), meta.scope, meta.source, meta.candidateSourceRef)) {
+    const memoryScope = meta.scope || "global";
+    if (!["global", "workspace"].includes(memoryScope) || (args.includes("--scope") && get("--scope") !== memoryScope)) {
+      out({ error: "证据范围须与记忆的作用域一致", code: "INVALID_SCOPE" });
+      break;
+    }
+    if (!sourcesVisible(sourceVisibility(ROOT), memoryScope, meta.source, meta.candidateSourceRef)) {
       out({ error: "来源不可用，或不适用于该作用域", code: "SOURCE_UNAVAILABLE" });
       break;
     }
-    const sm = String(meta.source || "").match(/daily\/(\d{4}-\d{2}-\d{2})\.md/);
-    const date = sm ? sm[1] : String(meta.created || "").slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { out({ error: "条目无可用锚点（source 非 daily 指针且 created 无日期）", id: meta.id || q, source: meta.source || null, created: meta.created || null }); break; }
-    const rest = args.slice(1).filter(a => a !== "--memory" && a !== q);
-    const evArgs = ["--experimental-sqlite", join(ENGINE_ROOT, "events.js"), "expand", "--date", date, ...rest];
-    if (ROOT !== join(homedir(), ".cosmic-phantom")) evArgs.push("--root", ROOT);
+    const refs = [meta.candidateSourceRef, meta.source].map(ref => String(ref || "").trim());
+    const anchor = refs.map(ref => ref.match(/^(?:events\.db:)?(cp-evt-v2:[a-f0-9]{32})$/i)?.[1]).find(Boolean);
+    const evArgs = ["--experimental-sqlite", join(ENGINE_ROOT, "events.js"), "expand", "--root", ROOT, "--scope", memoryScope];
+    if (anchor) {
+      evArgs.push("--evt", anchor.toLowerCase(), "--anchor-only");
+    } else {
+      const daily = refs.map(ref => ref.match(/^(?:daily\/|distilled\/daily-)(\d{4}-\d{2}-\d{2})\.md$/)?.[1]).find(Boolean);
+      const date = daily || String(meta.created || "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { out({ error: "条目无可用锚点（source 非 daily 指针且 created 无日期）", id: meta.id || q, source: meta.source || null, created: meta.created || null }); break; }
+      evArgs.push("--date", date);
+    }
+    if (get("--bytes")) evArgs.push("--bytes", get("--bytes"));
+    if (args.includes("--tool-calls")) evArgs.push("--tool-calls");
     const child = spawnSync(NODE_BIN, evArgs, { encoding: "utf8", timeout: 60000 });
     process.stdout.write(child.stdout || "");
     break;

@@ -78,7 +78,7 @@ function buildStateText(state, quota = 660) {
 
 // 默认身份卡只读取人工维护的画像、结构化接力状态和已确认活跃卡。
 // daily 是原始/派生证据层，不能因为“最近”就绕过候选确认门进入默认上下文。
-function activeMemoryBlock(root, quota = 420) {
+function activeMemoryBlock(root, scope) {
   const memoryDir = join(root, "memories");
   if (!existsSync(memoryDir)) return "";
   try {
@@ -86,11 +86,12 @@ function activeMemoryBlock(root, quota = 420) {
     const entries = visibleLegacyEntries(root, listMemoryEntries(memoryDir));
     for (const entry of entries) {
       if (entry.meta?.status !== "🟢当前") continue;
+      if ((entry.meta.scope || "global") !== scope) continue;
       const body = entry.raw.replace(/^---[\s\S]*?---\s*/, "");
       const first = body.split("\n").map(line => line.trim()).find(Boolean);
       if (first) lines.push(`- ${escapeXml(truncateUtf8(first, 140))}`);
     }
-    return truncateUtf8(lines.slice(-6).join("\n"), quota);
+    return lines.slice(-6).join("\n");
   } catch (error) {
     return `<!-- identity-card-error: active memories unavailable: ${escapeXml(error.message || error)} -->`;
   }
@@ -134,12 +135,13 @@ export function buildIdentityCard(root, options = {}) {
   const obligation = `会话收尾: 如工作状态变化，必须调用 update_current_state，expectedRevision=${state.revision}。`;
   const flexible = { profile: 350, state: 600, active: 520 };
 
+  const activeMemory = activeMemoryBlock(root, options.scope || "global");
   const buildBody = (scale) => {
     const quotas = {};
     for (const [key, value] of Object.entries(flexible)) quotas[key] = Math.floor(value * scale);
     const profile = profileBlock(root, quotas.profile);
     const stateBuild = buildStateText(state, quotas.state);
-    const active = activeMemoryBlock(root, quotas.active);
+    const active = truncateUtf8(activeMemory, quotas.active);
     const body = [
       profile ? `用户画像:\n${profile}` : "",
       policy,

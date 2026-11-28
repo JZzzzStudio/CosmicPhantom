@@ -481,7 +481,11 @@ export function visibleLegacyEntries(root, entries) {
 }
 
 function mergeDomainDocs(legacyDocs, options) {
-  if (options.root) legacyDocs = visibleLegacyEntries(options.root, legacyDocs);
+  if (options.root) {
+    const scope = options.scope ?? (options.domain || options.crossDomain || options.cross_domain ? "workspace" : undefined);
+    legacyDocs = visibleLegacyEntries(options.root, legacyDocs)
+      .filter(doc => !scope || (doc.meta?.scope || "global") === scope);
+  }
   if (!options.root || options.domainMode === "off" || process.env.CP_DOMAIN_AWARE === "0") return { docs: legacyDocs };
   if (!existsSync(join(options.root, "domains"))) return { docs: legacyDocs };
   if (!residentDomainDocs) { recordFallback("retrieval.domain", "module-missing"); return { docs: legacyDocs, domainFallback: { reason: "module-missing" } }; }
