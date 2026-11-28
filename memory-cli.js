@@ -730,11 +730,16 @@ function cmdLog(tp, sid) {
 }
 
 function cmdInject(hint, top) {
-  const ijArgs = [join(ENGINE_ROOT, "inject.js"), "--hint", hint || "", "--top", String(top || 3)];
-  // 同族透传（读对库）：inject.js 已支持 --root（契约一致化）
-  if (ROOT !== join(homedir(), ".cosmic-phantom")) ijArgs.push("--root", ROOT);
+  const ijArgs = [join(ENGINE_ROOT, "inject.js"), "--hint", hint || "", "--top", String(top || 3), "--root", ROOT];
+  for (const flag of ["--domain", "--scope"]) {
+    if (get(flag) !== undefined) ijArgs.push(flag, get(flag));
+  }
+  if (args.includes("--cross-domain")) ijArgs.push("--cross-domain");
+  if (args.includes("--bm25-only")) ijArgs.push("--bm25-only");
   const child = spawnSync(NODE_BIN, ijArgs, { encoding: "utf8", timeout: 30000 });
   process.stdout.write(child.stdout || "");
+  process.stderr.write(child.stderr || "");
+  if (child.error || child.status !== 0) process.exitCode = child.status || 1;
 }
 
 function cmdCurrent(sub, commandArgs) {
@@ -2278,7 +2283,7 @@ function cmdCompatibility(args = []) {
   catch (error) { return out({ ok: false, error: String(error.message || error), code: "LEGACY_COMPAT_REPORT_FAILED" }); }
 }
 
-const DOMAIN_VALUE_FLAGS = new Set(["--root", "--bytes", "--scope", "--source-ref", "--source-kind", "--review-status", "--id", "--domain", "--domains", "--actor", "--reason", "--query", "--content", "--preview-hash"]);
+const DOMAIN_VALUE_FLAGS = new Set(["--root", "--bytes", "--scope", "--source-ref", "--source-kind", "--review-status", "--id", "--domain", "--domains", "--actor", "--reason", "--query", "--content", "--preview-hash", "--verify-query"]);
 function domainsPositionals(args) {
   const values = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -2293,22 +2298,61 @@ function domainsPositionals(args) {
   return values;
 }
 
-function domainSwitch(args, flag) {
+function domainFlagIndex(args, flag) {
   for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === flag) return index;
     if (DOMAIN_VALUE_FLAGS.has(args[index])) index += 1;
-    else if (args[index] === flag) return true;
   }
-  return false;
+  return -1;
 }
+
+function domainSwitch(args, flag) { return domainFlagIndex(args, flag) >= 0; }
 
 function domainsAuthorization(args) {
   return { explicit_user_confirmation: domainSwitch(args, "--user-confirmed"), actor: candidateArg(args, "--actor") };
+}
+
+function verifyDomainWrite(result, query) {
+  if (!result.ok || query === undefined || !result.memory?.memory_id) return result;
+  const memoryId = result.memory.memory_id;
+  const oldId = result.old?.memory_id;
+  const verification = { query, new_version_retrievable: null, ...(oldId ? { old_version_stopped: null } : {}) };
+  try {
+    const { primary_domain: domain, scope } = memoryDomains.showMemoryVersion(ROOT, memoryId);
+    const isResident = (domain === "project" && scope === "workspace") || (domain === "preference" && scope === "global");
+    verification.mode = isResident ? "resident" : "explicit";
+    if (!isResident) Object.assign(verification, { domain, scope });
+    const options = { root: ROOT, memoryDir: MEM_DIR, ...(isResident ? {} : { domain, scope }) };
+    // Same ranking and top-three window as lexical CLI search.
+    const currentProbe = retrieveMemories(query, { ...options, top: 3 });
+    // A folded or low-ranked old version still counts as visible. Probe its own text as well.
+    const oldProbe = oldId && retrieveMemories(result.old.content, { ...options, top: Number.MAX_SAFE_INTEGER, snippetBytes: 1, fold: false });
+    const probes = oldProbe ? [currentProbe, oldProbe] : [currentProbe];
+    const degraded = probes.find(probe => probe.domain_fallback || probe.domain_mode !== verification.mode);
+    if (degraded) verification.probe_error = degraded.domain_fallback?.reason || "DOMAIN_MODE_UNAVAILABLE";
+    else {
+      verification.new_version_retrievable = currentProbe.results.some(item => item.id === memoryId && item.meta?.lane === "domain");
+      if (oldProbe) verification.old_version_stopped = probes.every(probe => !probe.results.some(item => item.id === oldId));
+    }
+  } catch (error) {
+    verification.probe_error = error.code || "SEARCH_FAILED";
+  }
+  const succeeded = verification.new_version_retrievable === true && (!oldId || verification.old_version_stopped === true);
+  return {
+    ...result, retrieval_verification: verification,
+    ...(succeeded ? {} : { ok: false, code: "RETRIEVAL_VERIFICATION_FAILED", retrieval_recovery: { action: "search_again", memory_id: memoryId } }),
+  };
 }
 
 function cmdDomains(args = []) {
   if (!memoryDomains) return out({ ok: false, error: "三域记忆模块不可用", code: "MEMORY_DOMAINS_MODULE_MISSING" });
   const [resource, action, ...tail] = args;
   const options = domainsAuthorization(args);
+  const probeIndex = domainFlagIndex(args, "--verify-query");
+  const probeQuery = probeIndex === -1 ? undefined : args[probeIndex + 1]?.trim();
+  if (probeIndex >= 0 && (!probeQuery || probeQuery.startsWith("--"))) {
+    return out({ ok: false, error: "--verify-query 需要提供检索关键词", code: "VERIFY_QUERY_REQUIRED" });
+  }
   try {
     let result;
     if (resource === "status" && domainsPositionals(args).length === 1) result = memoryDomains.inspectProduct(ROOT);
@@ -2349,14 +2393,17 @@ function cmdDomains(args = []) {
       result = memoryDomains.previewCandidate(ROOT, candidateArg(args, "--id"));
     } else if (resource === "candidate" && action === "confirm") {
       result = memoryDomains.confirmCandidate(ROOT, { candidate_id: candidateArg(args, "--id"), preview_hash: candidateArg(args, "--preview-hash"), ...options });
+      result = verifyDomainWrite(result, probeQuery);
     } else if (resource === "correct") {
       const values = domainsPositionals(args.slice(1));
       const input = { memory_id: candidateArg(args, "--id") || values[0], content: candidateArg(args, "--content") || values[1], preview_hash: candidateArg(args, "--preview-hash"), ...options };
       const isPreview = domainSwitch(args, "--preview"), isVerify = domainSwitch(args, "--verify");
       if (isPreview && isVerify) return out({ ok: false, code: "INVALID_ARGS" });
       if (isPreview) result = memoryDomains.previewCorrection(ROOT, input);
-      else if (isVerify) result = memoryDomains.reverifyCorrection(ROOT, input.memory_id);
-      else result = memoryDomains.correctMemory(ROOT, input);
+      else {
+        result = isVerify ? memoryDomains.reverifyCorrection(ROOT, input.memory_id) : memoryDomains.correctMemory(ROOT, input);
+        result = verifyDomainWrite(result, probeQuery);
+      }
     } else if (resource === "activate") {
       const input = { content: candidateArg(args, "--content"), scope: candidateArg(args, "--scope"),
         primary_domain: candidateArg(args, "--domain"), domains: candidateArg(args, "--domains")?.split(",").map(value => value.trim()),
@@ -2542,6 +2589,7 @@ function positiveInt(value, fallback, max) {
 }
 function positionalAfterCommand() {
   for (let i = 1; i < args.length; i += 1) {
+    if (["--cross-domain", "--bm25-only", "--abstain"].includes(args[i])) continue;
     if (args[i].startsWith("--")) { i += 1; continue; }
     return args[i];
   }
@@ -2584,6 +2632,7 @@ async function cmdRecall(query, days = 3, bytes = 3000) {  const parts = [];
     }
   } catch {}
   // 当前工作不从 daily 推断；若要跨回合接力，请显式更新 current-state。
+  let domainFallback;
   if (query) {
     try {
       const opts = {
@@ -2592,10 +2641,11 @@ async function cmdRecall(query, days = 3, bytes = 3000) {  const parts = [];
         since: get("--since"), until: get("--until"), scope: get("--scope"),
       };
       let result = null;
-      if (get("--bm25-only") === undefined) {
+      if (!args.includes("--bm25-only")) {
         try { result = await retrieveMemoriesHybrid(query, opts); } catch {}
       }
       if (!result) result = retrieveMemories(query, opts);
+      domainFallback = result.domain_fallback;
       if (result.results.length) parts.push(`## 相关记忆（${query}）`);
       for (const item of result.results) {
         const body = item.raw.replace(/^---[\s\S]*?---/, "").trim();
@@ -2614,7 +2664,7 @@ async function cmdRecall(query, days = 3, bytes = 3000) {  const parts = [];
     // 截断显式化（2026-08-17）：头部警告，Agent 一眼可见"丢了尾部"，不再静默
     body = `⚠️ 输出已达预算 ${bytes} 字节，尾部（最近工作/蒸馏速览等）未包含；需要更多用 --bytes 更大值\n\n` + body;
   }
-  out({ recall: body, bytes: Buffer.byteLength(body), budget: bytes, truncated });
+  out({ recall: body, bytes: Buffer.byteLength(body), budget: bytes, truncated, ...(domainFallback ? { domain_fallback: domainFallback } : {}) });
 }
 
 switch (cmd) {

@@ -105,16 +105,18 @@ function main() {
     root: ROOT,
     domain: get("--domain"),
     crossDomain: args.includes("--cross-domain"),
+    scope: get("--scope"),
     top,
     snippetBytes: Math.max(160, Math.floor(config.memoryBytes / Math.max(1, top))),
   };
   // 混合检索（2026-08-13）：向量层就绪自动启用；null/异常回退纯 BM25（top-level await）
-  retrieveMemoriesHybrid(query, opts)
-    .then(result => renderInject(result || retrieveMemories(query, opts)))
+  const hybrid = args.includes("--bm25-only") ? Promise.resolve(null) : retrieveMemoriesHybrid(query, opts);
+  hybrid.then(result => renderInject(result || retrieveMemories(query, opts)))
     .catch(() => renderInject(retrieveMemories(query, opts)));
 
   function renderInject(result) {
     try {
+      if (result.domain_fallback) process.stderr.write(`⚠️ 三域检索已回退到旧记忆（${result.domain_fallback.reason}）\n`);
       const card = buildIdentityCard(ROOT);
       const recovery = renderRecovery(ROOT, config.recoveryBytes);
       const items = result.results.map(item => ({ status: item.status, title: item.title, path: item.path, snippet: item.snippet, domain: item.meta?.lane === "domain" ? item.meta.domain : undefined }));
