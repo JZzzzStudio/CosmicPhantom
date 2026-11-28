@@ -83,6 +83,8 @@ function recallMemory(params) {
   if (params.since) args.push("--since", String(params.since));
   if (params.until) args.push("--until", String(params.until));
   if (params.scope === "global" || params.scope === "workspace") args.push("--scope", params.scope);
+  if (params.domain) args.push("--domain", String(params.domain));
+  if (params.cross_domain === true) args.push("--cross-domain");
   const r = callCli(args);
   return r.ok ? text(r.out) : text(r.err || "检索失败", true);
 }
@@ -325,7 +327,7 @@ function memoryGraph(params) {
 
 // ---------- MCP 协议（JSON-RPC 2.0 over stdio） ----------
 const TOOLS = [
-  { name: "recall_memory", description: "检索已确认活跃记忆（候选和原始事件不进默认检索）", inputSchema: { type: "object", properties: { query: { type: "string", description: "查询词" }, top: { type: "integer", minimum: 1, maximum: 50, description: "返回条数，默认 5" }, since: { type: "string", description: "起始日期（含），YYYY-MM-DD 或 ISO" }, until: { type: "string", description: "截止日期（含），YYYY-MM-DD 或 ISO" }, scope: { type: "string", enum: ["global", "workspace"] } }, required: ["query"] } },
+  { name: "recall_memory", description: "检索已确认活跃记忆（候选和原始事件不进默认检索）", inputSchema: { type: "object", properties: { query: { type: "string", description: "查询词" }, top: { type: "integer", minimum: 1, maximum: 50, description: "返回条数，默认 5" }, since: { type: "string", description: "起始日期（含），YYYY-MM-DD 或 ISO" }, until: { type: "string", description: "截止日期（含），YYYY-MM-DD 或 ISO" }, scope: { type: "string", enum: ["global", "workspace"] }, domain: { type: "string", enum: ["project", "preference", "knowledge"], description: "显式单域检索（覆盖常驻两域）" }, cross_domain: { type: "boolean", description: "显式跨域检索" } }, required: ["query"] } },
   { name: "store_memory", description: "创建提纯候选；必须提供 sourceRef 和 confidence，不会直接写入活跃记忆", inputSchema: { type: "object", properties: { content: { type: "string" }, kind: { type: "string", enum: ["term", "decision", "preference", "rule", "correction", "tool_fact", "checkpoint"] }, sourceRef: { type: "string", description: "原始事件或工具结果指针" }, sourceKind: { type: "string", enum: ["user_said", "assistant_said", "told", "imagined", "inferred", "tool"] }, confidence: { type: "number", minimum: 0, maximum: 1 }, situation: { type: "string" }, scope: { type: "string", enum: ["global", "workspace"] }, actor: { type: "string" } }, required: ["content", "sourceRef", "confidence"] } },
   { name: "list_candidates", description: "列出提纯候选；不读取原始事件正文", inputSchema: { type: "object", properties: { state: { type: "string", enum: ["candidate", "confirmed", "rejected", "conflict"] } } } },
   { name: "review_candidates", description: "按审阅状态列出候选摘要；默认只列待审，不读取原始事件正文", inputSchema: { type: "object", properties: { status: { type: "string", enum: ["pending", "deferred", "confirmed", "rejected", "conflict", "all"] } } } },

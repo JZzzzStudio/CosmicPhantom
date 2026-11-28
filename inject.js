@@ -27,7 +27,7 @@ const INJECT_BLOCK = (items, meta, memoryBytes) => {
   const head = `<memory-injected source="cosmic-phantom" count="${items.length}">\n${meta || ""}`;
   const tail = "\n（如需更多相关记忆，可用 search 命令扩大检索）\n</memory-injected>\n";
   const budget = Math.max(0, memoryBytes - Buffer.byteLength(head + tail));
-  const inner = truncateUtf8(items.map(i => `- [${i.status}] ${i.title} (${i.path})\n  ${i.snippet}`).join("\n"), budget);
+  const inner = truncateUtf8(items.map(i => `- [${i.status}${i.domain ? `|${i.domain}` : ""}] ${i.title} (${i.path})\n  ${i.snippet}`).join("\n"), budget);
   return head + inner + tail;
 };
 
@@ -102,6 +102,9 @@ function main() {
   const query = hint || lens || "当前工作";
   const opts = {
     memoryDir: MEM_DIR,
+    root: ROOT,
+    domain: get("--domain"),
+    crossDomain: args.includes("--cross-domain"),
     top,
     snippetBytes: Math.max(160, Math.floor(config.memoryBytes / Math.max(1, top))),
   };
@@ -114,7 +117,7 @@ function main() {
     try {
       const card = buildIdentityCard(ROOT);
       const recovery = renderRecovery(ROOT, config.recoveryBytes);
-      const items = result.results.map(item => ({ status: item.status, title: item.title, path: item.path, snippet: item.snippet }));
+      const items = result.results.map(item => ({ status: item.status, title: item.title, path: item.path, snippet: item.snippet, domain: item.meta?.lane === "domain" ? item.meta.domain : undefined }));
       const memoryBlock = INJECT_BLOCK(items, buildMeta(), config.memoryBytes);
       const lensBlock = lens
         ? `<task-lens task="${escapeXmlLens(lens)}">\n围绕当前任务推进；回复门禁与接力状态必须遵守，不要遗忘近期工作。\n</task-lens>\n`

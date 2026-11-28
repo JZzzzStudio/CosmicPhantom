@@ -7,13 +7,13 @@ export const MEMORY_SCOPES = ["global", "workspace"];
 const REVIEW_STATUSES = ["pending", "deferred", "rejected", "confirmed"];
 const SENSITIVE_RE = /(?:api[_ -]?key|secret|password|token|cookie|authorization)\s*[:=]|\bbearer\s+\S|\bprivate\s+key\b/i;
 const README = {
-  root: "# 三域记忆数据\n\n## P0 首次必读\n这里保存候选和用户确认后的三域记忆。中央 events.db 仍是原始事件真源；旧 memories/ 与根级 candidates/ 不会被本模块迁移。\n\n## P1 日常使用\n候选必须由用户明确归类并确认。没有主域的候选留在 candidates/unclassified/。默认 search 和 inject 不读取本目录。\n\n## P2 查阅排障\n使用 memory-cli.js domains status 检查数据；必须显式选择单域或跨域检索。\n",
+  root: "# 三域记忆数据\n\n## P0 首次必读\n这里保存候选和用户确认后的三域记忆。中央 events.db 仍是原始事件真源；旧 memories/ 与根级 candidates/ 不会被本模块迁移。\n\n## P1 日常使用\n候选必须由用户明确归类并确认。没有主域的候选留在 candidates/unclassified/。默认 search/inject 常驻读取 project(workspace)＋preference(global) 已确认卡；knowledge 与其它 scope 需显式触发（2026-11-28）。\n\n## P2 查阅排障\n使用 memory-cli.js domains status 检查数据；必须显式选择单域或跨域检索。\n",
   candidates: "# 候选\n\n## P0 首次必读\n本目录仅保存尚未激活的候选，不是活跃记忆。\n\n## P1 日常使用\n未归类候选位于 unclassified/；只有用户明确选择主域后才进入对应 domains/<domain>/candidates/。\n\n## P2 查阅排障\n候选状态和审阅状态分离；确认操作需要显式授权。\n",
   unclassified: "# 待归类候选\n\n## P0 首次必读\n没有用户明确选择 primary_domain 的候选只能进入这里，不参与检索或注入。\n\n## P1 日常使用\n使用 domains candidate classify 明确归类，再单独确认候选。\n\n## P2 查阅排障\n候选仍保持 state=candidate；unclassified 不是活跃状态。\n",
   domain: {
-    project: "# 项目记忆\n\n## P0 首次必读\n保存长期项目目标、约束和决策；不收跨项目稳定偏好，也不把过程日志当长期决策。domain 与 global/workspace scope 正交。\n\n## P1 日常使用\n新内容先进入候选，由用户归类和确认；正文只在 primary domain 保存一份。\n\n## P2 查阅排障\n用 `memory-cli.js domains search --domain project` 显式检索；默认旧 search/inject 不读取本目录。\n",
-    preference: "# 个人偏好记忆\n\n## P0 首次必读\n保存跨 Agent 可复用的个人偏好和稳定工作习惯；不收只对单个项目成立的目标、约束或临时决定。domain 与 global/workspace scope 正交。\n\n## P1 日常使用\n新内容先进入候选，由用户归类和确认；正文只在 primary domain 保存一份。\n\n## P2 查阅排障\n用 `memory-cli.js domains search --domain preference` 显式检索；默认旧 search/inject 不读取本目录。\n",
-    knowledge: "# 知识记忆\n\n## P0 首次必读\n保存用户确认的事实、概念和方法；不把原始资料、未经确认的摘录或引用本身当作活跃知识卡。domain 与 global/workspace scope 正交。\n\n## P1 日常使用\n新内容先进入候选，由用户归类和确认；正文只在 primary domain 保存一份。\n\n## P2 查阅排障\n用 `memory-cli.js domains search --domain knowledge` 显式检索；默认旧 search/inject 不读取本目录。\n",
+    project: "# 项目记忆\n\n## P0 首次必读\n保存长期项目目标、约束和决策；不收跨项目稳定偏好，也不把过程日志当长期决策。domain 与 global/workspace scope 正交。\n\n## P1 日常使用\n新内容先进入候选，由用户归类和确认；正文只在 primary domain 保存一份。\n\n## P2 查阅排障\n用 `memory-cli.js domains search --domain project` 显式检索；默认 search/inject 常驻两域＝project(workspace)＋preference(global)；非常驻组合需显式 --domain/--cross-domain（2026-11-28）。\n",
+    preference: "# 个人偏好记忆\n\n## P0 首次必读\n保存跨 Agent 可复用的个人偏好和稳定工作习惯；不收只对单个项目成立的目标、约束或临时决定。domain 与 global/workspace scope 正交。\n\n## P1 日常使用\n新内容先进入候选，由用户归类和确认；正文只在 primary domain 保存一份。\n\n## P2 查阅排障\n用 `memory-cli.js domains search --domain preference` 显式检索；默认 search/inject 常驻两域＝project(workspace)＋preference(global)；非常驻组合需显式 --domain/--cross-domain（2026-11-28）。\n",
+    knowledge: "# 知识记忆\n\n## P0 首次必读\n保存用户确认的事实、概念和方法；不把原始资料、未经确认的摘录或引用本身当作活跃知识卡。domain 与 global/workspace scope 正交。\n\n## P1 日常使用\n新内容先进入候选，由用户归类和确认；正文只在 primary domain 保存一份。\n\n## P2 查阅排障\n用 `memory-cli.js domains search --domain knowledge` 显式检索；默认 search/inject 常驻两域＝project(workspace)＋preference(global)；非常驻组合需显式 --domain/--cross-domain（2026-11-28）。\n",
   },
   memories: "# 活跃记忆\n\n## P0 首次必读\n只保存经过用户确认的记忆实体；每个实体在本目录只有一个文件。\n\n## P1 日常使用\n当前版本参与三域显式检索；纠错将旧版本标记为 superseded 并追加新版本。\n\n## P2 查阅排障\nsource_ref 是短来源指针，不在记忆文件中复制原始事件正文。\n",
   domainRoot: "# 三域记忆\n\n## P0 首次必读\n保存三域产品记忆；原始事件仍以实例根 events.db 为唯一真源，旧 memories/ 和根级 candidates/ 不由本模块修改。\n\n## P1 日常使用\n候选须用户确认后才激活；默认旧 search/inject 不读取 domains/。检索要指定单域或显式跨域。\n\n## P2 查阅排障\n查看各域 README 和 `memory-cli.js domains status`；真实旧数据迁移仍关闭。\n",
@@ -374,6 +374,31 @@ export function searchMemories(root, options = {}) {
   }
   results.sort((a, b) => Number(b.primary_domain === requested) - Number(a.primary_domain === requested) || b.score - a.score || a.memory_id.localeCompare(b.memory_id));
   return { ok: true, domain: requested, cross_domain: crossDomain, scope: itemScope, query: options.query || "", results };
+}
+
+export function residentDomainDocs(root, options = {}) {
+  const crossDomain = options.crossDomain === true || options.cross_domain === true;
+  const requested = options.domain === undefined || options.domain === null || options.domain === "" ? null : domain(options.domain);
+  if (requested && crossDomain) fail("domain 与 cross_domain 不能同时指定", "INVALID_ARGS");
+  const lanes = requested || crossDomain
+    ? [{ domain: requested, scope: scope(options.scope === undefined ? "workspace" : options.scope), primaryOnly: false }]
+    : [{ domain: "project", scope: "workspace", primaryOnly: true }, { domain: "preference", scope: "global", primaryOnly: true }];
+  const docs = [];
+  for (const filePath of entityFiles(root)) {
+    const entity = readJson(filePath), version = currentVersion(entity);
+    if (!version || version.state !== "active") continue;
+    const hit = lanes.some(lane => entity.scope === lane.scope && (lane.domain ? (lane.primaryOnly ? entity.primary_domain === lane.domain : entity.domains.includes(lane.domain)) : true));
+    if (!hit) continue;
+    const title = String(version.content.split("\n")[0] || "").trim().slice(0, 60) || entity.entity_id;
+    const meta = {
+      id: version.memory_id, created: version.created_at, status: "🟢当前", scope: entity.scope, title,
+      lane: "domain", domain: entity.primary_domain, domains: [...entity.domains],
+      entity_id: entity.entity_id, state: version.state, source: entity.source,
+    };
+    const raw = `---\nid: ${meta.id}\ncreated: ${meta.created}\nstatus: ${meta.status}\nscope: ${meta.scope}\ntitle: ${title}\ndomain: ${meta.domain}\nlane: domain\n---\n\n${version.content}`;
+    docs.push({ path: `${filePath}#${version.memory_id}`, raw, body: version.content, meta });
+  }
+  return { docs, mode: crossDomain ? "cross" : requested ? "explicit" : "resident", domain: requested, crossDomain };
 }
 
 export function correctMemory(root, options = {}) {

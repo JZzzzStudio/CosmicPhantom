@@ -93,7 +93,7 @@ reply-policy.json
 
 ### 运行、写入和恢复
 
-`arrival-check.js`、`candidate-distill.js`、`candidates.js`、`current-state.js`、`events.js`、`identity-card.js`、`inject-config.js`、`inject.js`、`legacy-memory-compat.js`、`log_turn.js`、`memory-cli.js`、`memory-domains.js`、`memory-retrieval.js`、`<host>-adapter.js`、`reply-check.js`、`resume-context.js`、`session-adapter.js`、`validate.js`、`wrap-up.cjs`
+`arrival-check.js`、`candidate-distill.js`、`candidate-review.js`、`candidates.js`、`current-state.js`、`events.js`、`identity-card.js`、`inject-config.js`、`inject.js`、`legacy-memory-compat.js`、`log_turn.js`、`memory-cli.js`、`memory-domains.js`、`memory-migrate.js`、`memory-retrieval.js`、`<host>-adapter.js`、`reply-check.js`、`resume-context.js`、`session-adapter.js`、`validate.js`、`wrap-up.cjs`
 
 ### 治理、检索和关系
 

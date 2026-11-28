@@ -9,6 +9,9 @@ try {
   ({ buildEdges: buildEdgesLocal, loadEntities: loadEntitiesLocal } = await import("./graph-edges.js"));
 } catch { /* fail-open：无图模块则只走原有排序 */ }
 
+let residentDomainDocs = null;
+try { ({ residentDomainDocs } = await import("./memory-domains.js")); } catch { /* fail-open：缺三域模块则域层禁用并计数 */ }
+
 export function normalizeText(raw) {
   return String(raw ?? "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
 }
@@ -470,8 +473,36 @@ function applyRefine(ranked, docs, options) {
   } catch { recordFallback("retrieval.refine", "exception"); return ranked; }
 }
 
+function mergeDomainDocs(legacyDocs, options) {
+  if (!options.root || options.domainMode === "off" || process.env.CP_DOMAIN_AWARE === "0") return { docs: legacyDocs };
+  if (!existsSync(join(options.root, "domains"))) return { docs: legacyDocs };
+  if (!residentDomainDocs) { recordFallback("retrieval.domain", "module-missing"); return { docs: legacyDocs, domainFallback: { reason: "module-missing" } }; }
+  try {
+    const loaded = residentDomainDocs(options.root, options);
+    const seen = new Set(legacyDocs.map(doc => stableId(doc)));
+    const extra = loaded.docs.filter(doc => !seen.has(stableId(doc))).map(doc => ({ ...doc, tokens: tokenize(doc.raw) }));
+    return { docs: [...legacyDocs, ...extra], domainMode: loaded.mode, domain: loaded.domain, crossDomain: loaded.crossDomain };
+  } catch (error) {
+    const reason = String(error?.code || error?.message || error).slice(0, 120);
+    recordFallback("retrieval.domain", reason);
+    return { docs: legacyDocs, domainFallback: { reason } };
+  }
+}
+
+function withDomainInfo(result, merged) {
+  if (!merged.domainMode && !merged.domainFallback) return result;
+  const out = { ...result, results: (result.results || []).map(item => ({ ...item, meta: { ...(item.meta || {}), lane: item.meta?.lane || "legacy" } })) };
+  if (merged.domainMode) out.domain_mode = merged.domainMode;
+  if (merged.domain) out.domain = merged.domain;
+  if (merged.crossDomain) out.cross_domain = true;
+  if (merged.domainFallback) out.domain_fallback = merged.domainFallback;
+  return out;
+}
+
 export function retrieveMemories(query, options = {}) {
-  const docs = options.docs || loadMemoryDocs(options.memoryDir);
+  const legacyDocs = options.docs || loadMemoryDocs(options.memoryDir);
+  const merged = options.docs ? { docs: legacyDocs } : mergeDomainDocs(legacyDocs, options);
+  const docs = merged.docs;
   // 意图路由（P1-2）：规则命中 → 意图词打分层，并按意图调 top/bytes/fold（D-13，2026-10-28）
   const intent = intentOf(query);
   if (intent) options = {
@@ -485,7 +516,7 @@ export function retrieveMemories(query, options = {}) {
   let ranked = scoreMemoryDocs(query, docs, options);
   const refineOn = options.refine === true || (options.refine !== false && process.env.CP_REFINE === "1");
   if (refineOn) ranked = applyRefine(ranked, docs, options);
-  return finalizeRanked(ranked, options);
+  return withDomainInfo(finalizeRanked(ranked, options), merged);
 }
 
 // ---------- 混合检索（2026-08-13 实装：BM25 + 本地向量 RRF 融合）----------
@@ -525,7 +556,9 @@ export async function retrieveMemoriesHybrid(query, options = {}) {
     if (!modelAvailable(memoryDir)) { recordFallback("retrieval.hybrid", "model-missing"); return null; }
     const store = loadVectorStore(memoryDir);
     if (!store || !store.entries || !Object.keys(store.entries).length) { recordFallback("retrieval.hybrid", "vector-store-missing"); return null; }
-    const docs = options.docs || loadMemoryDocs(options.memoryDir);
+    const legacyDocs = options.docs || loadMemoryDocs(options.memoryDir);
+    const merged = options.docs ? { docs: legacyDocs } : mergeDomainDocs(legacyDocs, options);
+    const docs = merged.docs;
     const compatibility = vectorStoreCompatible(memoryDir, store);
     const docIds = new Set(docs.map(doc => stableId(doc)));
     const vectorIds = new Set(Object.keys(store.entries));
@@ -605,7 +638,7 @@ export async function retrieveMemoriesHybrid(query, options = {}) {
     if (maxSim < lowSim) {
       // 语义层低置信不是“没有证据”：保留同一次查询的词法结果，避免向量一票否决 BM25。
       recordFallback("retrieval.hybrid", `low-sim:${maxSim.toFixed(3)}`);
-      return finalizeRanked(lexRanked, { ...options, hybridMarker: true, maxSim, lowConfidence: true, semanticLowConfidence: true });
+      return withDomainInfo(finalizeRanked(lexRanked, { ...options, hybridMarker: true, maxSim, lowConfidence: true, semanticLowConfidence: true }), merged);
     }
     // 融合参数可通过环境变量扫参（票 31）；默认保持原值（k=60、等权）。
     const RRF_K = Number(process.env.CP_RRF_K || 60);
@@ -646,7 +679,7 @@ export async function retrieveMemoriesHybrid(query, options = {}) {
       }
       ranked.sort(compareRanked);
     }
-    return finalizeRanked(ranked, { ...options, hybridMarker: true, maxSim, vecMode });
+    return withDomainInfo(finalizeRanked(ranked, { ...options, hybridMarker: true, maxSim, vecMode }), merged);
   } catch (e) { recordFallback("retrieval.hybrid", `exception:${String(e.message || e).slice(0, 40)}`); return null; }
 }
 

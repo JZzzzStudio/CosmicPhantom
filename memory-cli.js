@@ -276,7 +276,8 @@ function assessEvidence(result) {
 }
 async function searchOnce(q, top, options = {}) {
   const opts = {
-    memoryDir: MEM_DIR, top, snippetBytes: SNIPPET_BYTES, abstain: options.abstain === true,
+    memoryDir: MEM_DIR, root: ROOT, domain: get("--domain"), crossDomain: args.includes("--cross-domain"),
+    top, snippetBytes: SNIPPET_BYTES, abstain: options.abstain === true,
     since: get("--since"), until: get("--until"), scope: get("--scope"),
   };
   let result = null;
@@ -298,7 +299,7 @@ async function cmdSearch(q, top = 5, options = {}) {
     evidence = { rounds: 2, ...assessEvidence(result2), expandedTo: top2 };
   }
   evidence.lowEvidence = !evidence.enough;
-  out({ count: result.results.length, total: result.total, folded: result.folded, ...(options.abstain ? { verdict: result.verdict || "answerable" } : {}), evidence, ...(result.hybrid ? { hybrid: true } : {}), ...(Number.isFinite(result.maxSim) ? { maxSim: result.maxSim } : {}), ...(result.lowConfidence ? { lowConfidence: true } : {}), ...(result.semanticLowConfidence ? { semanticLowConfidence: true } : {}), results: result.results.map(({ raw, meta, created, baseScore, ...item }) => item) });
+  out({ count: result.results.length, total: result.total, folded: result.folded, ...(options.abstain ? { verdict: result.verdict || "answerable" } : {}), evidence, ...(result.hybrid ? { hybrid: true } : {}), ...(Number.isFinite(result.maxSim) ? { maxSim: result.maxSim } : {}), ...(result.lowConfidence ? { lowConfidence: true } : {}), ...(result.semanticLowConfidence ? { semanticLowConfidence: true } : {}), ...(result.domain_mode ? { domain_mode: result.domain_mode } : {}), ...(result.cross_domain ? { cross_domain: true } : {}), ...(result.domain ? { domain: result.domain } : {}), ...(result.domain_fallback ? { domain_fallback: result.domain_fallback } : {}), results: result.results.map(({ raw, meta, created, baseScore, ...item }) => ({ ...item, lane: meta?.lane || "legacy", ...(meta?.lane === "domain" ? { domain: meta.domain, domains: meta.domains, entity_id: meta.entity_id, scope: meta.scope, state: meta.state } : {}) })) });
 }
 
 function addActiveMemoryUnlocked(content, opts = {}) {
@@ -1129,7 +1130,7 @@ function cmdVerify() {
     try {
       const ccProj = envOrConfiguredPath("CP_CC_PROJECTS", HOST_CHECKS.data?.transcript?.projectsDir);
       let newest = 0;
-      if (existsSync(ccProj)) {
+      if (ccProj && existsSync(ccProj)) {
         for (const d of readdirSync(ccProj)) {
           let files = [];
           try { files = readdirSync(join(ccProj, d)); } catch { continue; }
@@ -2328,6 +2329,45 @@ function cmdDomains(args = []) {
   }
 }
 
+function migrateList(value) {
+  return value ? String(value).split(",").map(item => item.trim()).filter(Boolean) : [];
+}
+function migrateOverrides(value) {
+  const overrides = {};
+  for (const item of migrateList(value)) {
+    const [id, target] = item.split(":");
+    if (id && target) overrides[id] = target;
+  }
+  return overrides;
+}
+async function cmdMigrate(args = []) {
+  let migrate = null;
+  try { migrate = await import("./memory-migrate.js"); } catch { return out({ ok: false, code: "MIGRATION_MODULE_MISSING" }); }
+  const [action] = args;
+  try {
+    let result;
+    if (action === "backup") result = migrate.backupInstance(ROOT, { target: get("--target"), force: args.includes("--force") });
+    else if (action === "plan") result = migrate.planMigration(ROOT, { out: get("--out") });
+    else if (action === "decide") result = migrate.decideMigration(ROOT, {
+      proposals: get("--proposals"), out: get("--decisions"), actor: get("--actor"),
+      acceptAll: args.includes("--accept-all"), rehearsal: args.includes("--rehearsal"),
+      include: migrateList(get("--include")), exclude: migrateList(get("--exclude")),
+      acceptMissingSource: migrateList(get("--accept-missing-source")),
+      acceptVisibilityLoss: migrateList(get("--accept-visibility-loss")),
+      overrides: migrateOverrides(get("--domain")),
+    });
+    else if (action === "apply") result = await migrate.applyMigration(ROOT, { decisions: get("--decisions"), backup: get("--backup"), journal: get("--journal") });
+    else if (action === "verify") result = migrate.verifyMigration(ROOT, { baseline: get("--baseline"), decisions: get("--decisions"), exclusions: get("--exclusions") });
+    else if (action === "exclude") result = await migrate.excludeLegacy(ROOT, { exclusions: get("--exclusions"), archive: get("--archive"), backup: get("--backup"), journal: get("--journal") });
+    else if (action === "rollback") result = await migrate.rollbackMigration(ROOT, { backup: get("--backup"), journal: get("--journal"), baseline: get("--baseline") });
+    else return out({ ok: false, code: "INVALID_COMMAND", usage: "migrate backup|plan|decide|apply|exclude|verify|rollback" });
+    if (!result.ok) process.exitCode = 1;
+    return out(result);
+  } catch (error) {
+    return out({ ok: false, code: error.code || "MIGRATION_ERROR", error: String(error.message || error) });
+  }
+}
+
 function cmdStats() {
   const entries = listMemoryEntries(MEM_DIR);
   const byScope = {}, byStatus = {}, byType = {};
@@ -2503,7 +2543,8 @@ async function cmdRecall(query, days = 3, bytes = 3000) {  const parts = [];
   if (query) {
     try {
       const opts = {
-        memoryDir: MEM_DIR, top: 3, snippetBytes: 600,
+        memoryDir: MEM_DIR, root: ROOT, domain: get("--domain"), crossDomain: args.includes("--cross-domain"),
+        top: 3, snippetBytes: 600,
         since: get("--since"), until: get("--until"), scope: get("--scope"),
       };
       let result = null;
@@ -2536,6 +2577,7 @@ switch (cmd) {
   case "search": await cmdSearch(positionalAfterCommand(), positiveInt(get("--top"), 3, 50), { abstain: args.includes("--abstain") }); break;
   case "candidate": cmdCandidate(args.slice(1)); break;
   case "domains": cmdDomains(args.slice(1)); break;
+  case "migrate": await cmdMigrate(args.slice(1)); break;
   case "feedback": cmdFeedback(args.slice(1)); break;
   case "recall": await cmdRecall(positionalAfterCommand(), positiveInt(get("--days"), 3, 30), positiveInt(get("--bytes"), 3000, 20000)); break;
   case "add": cmdAdd(args[1], { scope: get("--scope"), tags: get("--tags"), type: get("--type"), source: get("--source"), epistemic: get("--epistemic"), sourceKind: get("--source-kind"), situation: get("--situation"), entities: get("--entities") }); break;

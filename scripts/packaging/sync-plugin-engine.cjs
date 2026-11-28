@@ -10,7 +10,7 @@ const files = [
   "arrival-check.js", "candidate-distill.js", "candidate-review.js", "candidates.js", "current-state.js", "dates.js", "decision-cards.js",
   "dream.js", "embed-tokenizer.js", "embed.js", "events.js", "graph-edges.js", "graph-refine.js",
   "identity-card.js", "inject-config.js", "inject.js", "legacy-memory-compat.js", "link-graph.js", "log_turn.js", "memory-cli.js",
-  "memory-domains.js", "memory-retrieval.js", "privacy-probe.js", "reply-check.js", "resume-context.js", "session-adapter.js",
+  "memory-domains.js", "memory-migrate.js", "memory-retrieval.js", "privacy-probe.js", "reply-check.js", "resume-context.js", "session-adapter.js",
   "skills-sync.js", "tag-normalize.js", "topic-tree.js", "validate.js",
 ];
 const dirs = ["lib/binary-vec.js", "lib/failopen.js", "lib/memory-feedback.js", "lib/sync-check.js", "lib/verify-absorbed.js", "resources/mcp-server/index.js"];

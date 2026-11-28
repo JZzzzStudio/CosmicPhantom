@@ -105,10 +105,12 @@ check("correction requires explicit authorization", code(unauthCorrect) === "USE
 const corrected = run(["domains", "correct", "--id", memoryId, "--content", "D3_CORRECTED_AUTHORIZED", "--user-confirmed", "--actor", "user"]);
 check("authorized correction verifies old stop and new retrieval", corrected.out?.ok === true && corrected.out?.verification?.old_version_stopped === true && corrected.out?.verification?.new_version_retrievable === true, JSON.stringify(corrected.out));
 
-const oldSearch = run(["search", markerNew]);
-check("legacy default search does not read new domain data", !oldSearch.stdout.includes(markerNew), oldSearch.stdout);
-const oldInject = run(["--hint", markerNew], "inject.js");
-check("legacy default inject does not read new domain data", !oldInject.stdout.includes(markerNew), oldInject.stdout || oldInject.stderr);
+const oldSearch = run(["search", "D3_CORRECTED_AUTHORIZED"]);
+check("default search sees resident domain card with lane label", oldSearch.stdout.includes("D3_CORRECTED_AUTHORIZED") && (oldSearch.out?.results || []).some(item => item.lane === "domain" && item.domain === "project"), oldSearch.stdout);
+const oldInject = run(["--hint", "D3_CORRECTED_AUTHORIZED"], "inject.js");
+check("default inject sees resident domain card", oldInject.stdout.includes("D3_CORRECTED_AUTHORIZED"), oldInject.stdout || oldInject.stderr);
+const nonResident = run(["search", "D3_CORRECTED_AUTHORIZED", "--domain", "knowledge"]);
+check("explicit non-resident domain stays isolated", !nonResident.stdout.includes("D3_CORRECTED_AUTHORIZED"), nonResident.stdout);
 
 const second = run(["domains", "candidate", "create", "--content", "D3_REJECTED_BODY", "--source-ref", "manual:d3:reject", "--user-confirmed", "--actor", "user"]);
 const rejectedId = second.out?.candidate?.candidate_id;
