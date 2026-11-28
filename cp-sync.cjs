@@ -196,7 +196,21 @@ function cmdEngine(sub, opt) {
   die('用法: engine status|commit|push');
 }
 
+function syncAuthGate() {
+  // 私有记忆实例：任何数据同步前必须重新在线核验 GitHub 身份与仓库权限。
+  //   公开实例（无 .cp/private.json）不触发，保持旧行为。
+  const instance = process.env.CP_INSTANCE || ROOT;
+  if (!existsSync(join(instance, '.cp', 'private.json'))) return { ok: true, private: false };
+  const r = spawnSync(process.execPath, ['--experimental-sqlite', join(ROOT, 'memory-cli.js'), 'auth', 'login', '--root', instance, '--agent', process.env.CP_AGENT || 'unknown'], { encoding: 'utf8', timeout: 60000 });
+  if (r.status !== 0) {
+    const detail = String(r.stdout || '').trim().split(String.fromCharCode(10)).slice(-8).join(String.fromCharCode(10));
+    process.stderr.write('[sync] 私有实例授权核验失败，停止同步' + String.fromCharCode(10) + detail + String.fromCharCode(10));
+    return { ok: false };
+  }
+  return { ok: true, private: true };
+}
 function cmdData(sub, opt) {
+  if ((sub === 'push' || sub === 'pull') && !syncAuthGate().ok) { process.exitCode = 4; return; }
   ensureDataRepo();
   if (sub === 'push') {
     const ck = checkpointWal(join(ROOT, "events.db"));

@@ -46,6 +46,23 @@ const rootArgIndex = process.argv.indexOf("--root");
 // Command-line configuration wins because some hosts do not forward MCP env values.
 const ROOT = (rootArgIndex >= 0 && process.argv[rootArgIndex + 1]) || process.env.CP_ROOT || DEFAULT_ROOT;
 const LOG_ROOT = process.env.CP_LOG_DIR || ROOT;
+// 私有实例写入授权（P0-04）：公开实例零影响。每次写工具调用重新核验票据，
+//   不把启动时的结论缓存到进程生命周期里。
+let instanceAuth = null;
+try { instanceAuth = await import("../../lib/instance-auth.js"); } catch {}
+const AGENT = instanceAuth ? instanceAuth.resolveAgent(undefined, process.argv.slice(2)) : "unknown";
+const FORCED_READ_ONLY = process.argv.includes("--read-only");
+const WRITE_TOOLS = new Set(["store_memory", "edit_candidate", "defer_candidates", "resume_candidates", "confirm_candidates", "reject_candidates", "log_turn", "update_current_state"]);
+function writeGate() {
+  if (FORCED_READ_ONLY) return { ok: false, code: "READ_ONLY_SESSION", error: "当前 MCP 会话只读" };
+  if (!instanceAuth) {
+    // Sandboxes may copy only the MCP entry file. A public instance keeps its old
+    // behaviour; a private marker without the module fails closed.
+    if (existsSync(join(ROOT, ".cp", "private.json"))) return { ok: false, code: "AUTH_MODULE_MISSING", error: "缺少授权模块 lib/instance-auth.js" };
+    return { ok: true, private: false };
+  }
+  return instanceAuth.verifyGrant(ROOT, { agent: AGENT });
+}
 const MEM_DIR = join(ROOT, "memories");
 const CLI = join(ENGINE_ROOT, "memory-cli.js");
 const RESUME_CONTEXT = join(ENGINE_ROOT, "resume-context.js");
@@ -70,7 +87,7 @@ function logMCP(m) {
 function callCli(args) {
   // Preserve the selected instance root across the MCP -> CLI process boundary.
   const fullArgs = [...args, "--root", ROOT];
-  const r = spawnSync(NODE, [CLI, ...fullArgs], { encoding: "utf8", timeout: 30000 });
+  const r = spawnSync(NODE, [CLI, ...fullArgs], { encoding: "utf8", timeout: 30000, env: { ...process.env, CP_AGENT: AGENT } });
   return { ok: r.status === 0, out: r.stdout || "", err: r.stderr || "" };
 }
 
@@ -398,6 +415,8 @@ function buildInstructions() {
   } catch (error) {
     parts.push(`接力状态读取失败: ${String(error.message || error).slice(0, 160)}`);
   }
+  // Coverage writes local history; skip it unless this session may write.
+  if (!writeGate().ok) return parts.join("\n");
   try {
     const r = spawnSync(NODE, ["--experimental-sqlite", EVENTS, "coverage", "--root", ROOT], { encoding: "utf8", timeout: 20000 });
     if (r.status !== 0 || r.error) {
@@ -422,11 +441,17 @@ function handle(method, params, id) {
     switch (method) {
       case "initialize":
         return { jsonrpc: "2.0", id, result: { protocolVersion: params?.protocolVersion || "2024-11-05", capabilities: { tools: {} }, instructions: buildInstructions(), serverInfo: { name: "cosmic-phantom-mcp", version: "3.0.0" } } };
-      case "tools/list":
-        return { jsonrpc: "2.0", id, result: { tools: TOOLS } };
+      case "tools/list": {
+        const gate = writeGate();
+        return { jsonrpc: "2.0", id, result: { tools: gate.ok ? TOOLS : TOOLS.filter(tool => !WRITE_TOOLS.has(tool.name)) } };
+      }
       case "tools/call": {
         const name = params?.name, args = params?.arguments || {};
         let result;
+        if (WRITE_TOOLS.has(name)) {
+          const gate = writeGate();
+          if (!gate.ok) return { jsonrpc: "2.0", id, result: text(JSON.stringify({ ok: false, code: gate.code || "AUTH_REQUIRED", error: gate.error || "私有实例需要授权" }), true) };
+        }
         if (name === "recall_memory") result = recallMemory(args);
         else if (name === "store_memory") result = storeMemory(args);
         else if (name === "list_candidates") result = listCandidatesTool(args);

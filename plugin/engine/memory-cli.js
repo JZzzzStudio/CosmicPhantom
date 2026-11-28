@@ -56,6 +56,11 @@ try { ({ checkAbsorbedLedger } = await import("./lib/verify-absorbed.js")); } ca
 let checkSyncRepos = null, checkDirectoryMap = null;
 // F55 隐私探针（T13）：沙箱只复制根文件时会缺模块 → 缺就跳过，不阻塞 verify
 let privacyProbe = null, globalSurfaceFiles = [];
+// 私有实例授权（P0-04）：公开实例不触发。模块缺失而 .cp/private.json 存在时，
+//   写门显式拒绝，避免删模块绕过授权。
+let instanceAuth = null;
+try { instanceAuth = await import("./lib/instance-auth.js"); } catch {}
+
 // F52 表示层（T04）：同样可选装载，缺模块时跳过
 let treeBuild = null, treeStatsFn = null;
 // F54 标签体检（T05）：同样可选装载
@@ -2591,6 +2596,25 @@ if (WRITE_CMDS.has(cmd) && MODE !== "instance" && !candidateDistillDryRun && !do
     hint: "当前根不是完整实例（无 memories/ 或 events.db）。写命令默认拒绝；确实要写就加 --allow-engine-write，或用 --root <完整实例目录>" });
   process.exit(1);
 }
+// 私有实例授权门（P0-04）：公开实例零影响；私有实例的写命令要求本机、本 Agent、
+//   未过期的授权票据。读路径不经过此门，断网仍可检索。换 Agent/机器或过期即重验。
+const candidateReadOnly = cmd === "candidate" && ["list", "show", "source", "preview", "review", "status"].includes(args[1]);
+const authReadOnly = domainsReadOnly || feedbackReadOnly || candidateDistillDryRun || candidateReadOnly;
+const AUTH_WRITE_CMDS = new Set([...WRITE_CMDS, "migrate"]);
+if (AUTH_WRITE_CMDS.has(cmd) && !authReadOnly) {
+  if (!instanceAuth && existsSync(join(ROOT, ".cp", "private.json"))) {
+    out({ ok: false, blocked: "INSTANCE_AUTH", code: "AUTH_MODULE_MISSING", error: "私有实例缺少授权模块 lib/instance-auth.js，拒绝写入" });
+    process.exit(2);
+  }
+  if (instanceAuth) {
+    const gate = instanceAuth.requireWriteGrant(ROOT, { agent: instanceAuth.resolveAgent(undefined, args) });
+    if (!gate.ok) {
+      out({ ok: false, blocked: "INSTANCE_AUTH", code: gate.code, error: gate.error,
+        hint: gate.hint || "运行 memory-cli.js auth login，完成 GitHub 核验；换 Agent、换机器、过期或同步前都需重验" });
+      process.exit(2);
+    }
+  }
+}
 const get = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
 if (["search", "recall", "inject"].includes(cmd) && args.includes("--scope") && !["global", "workspace"].includes(get("--scope"))) {
   out({ ok: false, code: "INVALID_SCOPE", error: "--scope 仅支持 global 或 workspace" });
@@ -2710,6 +2734,23 @@ switch (cmd) {
   }
   case "daily-index": cmdDailyIndex(); break;
   case "verify": cmdVerify(); break;
+  case "auth": {
+    // 私有实例写入授权：status 离线核验；login 在线核验后签发本机票据；logout 撤销。
+    if (!instanceAuth) { out({ ok: false, error: "授权模块缺失: lib/instance-auth.js" }); process.exitCode = 2; break; }
+    const sub = args[1] || "status";
+    const agent = instanceAuth.resolveAgent(undefined, args);
+    if (sub === "status") { const r = instanceAuth.status(ROOT, { agent }); out(r); if (!r.ok) process.exitCode = 2; break; }
+    if (sub === "login") {
+      const r = instanceAuth.login(ROOT, { agent, repo: get("--repo"), owner: get("--owner"), ttlHours: get("--hours"), ghBin: get("--gh") });
+      out(r);
+      if (!r.ok) process.exitCode = 2;
+      break;
+    }
+    if (sub === "logout") { instanceAuth.clearGrant(ROOT); out({ ok: true, cleared: true }); break; }
+    out({ ok: false, error: "用法: auth status | auth login [--repo owner/name] [--owner id|login] [--hours N] [--agent id] | auth logout" });
+    process.exitCode = 2;
+    break;
+  }
   case "project-version": out(cmdProjectVersion()); break;
   case "distill": cmdDistill(Number(get("--days") || (/^\d+$/.test(args[1] || "") ? args[1] : 30)), args.includes("--dry-run")); break;
   case "ref-hunt": cmdRefHunt(args.includes("--apply")); break;
