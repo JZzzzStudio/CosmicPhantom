@@ -37,6 +37,7 @@ function jparse(r) {
   // ---- 沙箱搭建 ----
   for (const f of ["events.js", "memory-cli.js", "memory-retrieval.js", "link-graph.js", "skills-sync.js", "session-adapter.js", "decision-cards.js", "validate.js", "embed.js", "embed-tokenizer.js"]) copy(f);
   copy("lib/failopen.js");
+  copy("lib/source-visibility.js");
   fs.writeFileSync(path.join(ROOT, "package.json"), JSON.stringify({ name: "cp-sandbox", type: "module", private: true }), "utf8");
   fs.mkdirSync(MEM, { recursive: true });
   fs.mkdirSync(path.join(ROOT, "daily"), { recursive: true });
@@ -119,7 +120,7 @@ function jparse(r) {
   check("T7a daily 逐字节不变", dailyBefore === dailyAfter);
   check("T7b events/projection 计数不变", st1.events === st2.events && st1.projected === st2.projected, JSON.stringify({ a: st1, b: st2 }));
 
-  // ---- T8 敏感透明化（2026-09-01 A2）：sensitive=1 事件在展开流中带标记（内容不过滤，L3 逐字）----
+  // ---- T8 敏感事件在展开流中保留标记，隐藏原文 ----
   const syntheticKey = ["sk", "abcdef1234567890abcdef"].join("-");
   const sens = run("session-adapter.js", ["--session", "expandtest-sens"], {
     entries: [{ role: "user", text: `把 token 值 ${syntheticKey} 用于敏感标记测试` }],
@@ -127,7 +128,8 @@ function jparse(r) {
   });
   check("T8a 敏感行落盘", jparse(sens).logged === 1, JSON.stringify(jparse(sens)).slice(0, 160));
   r = jparse(run("memory-cli.js", ["expand", "--session", "expandtest-sens"]));
-  check("T8b 展开流带 sensitive:true（内容仍逐字）", r.stream?.[0]?.sensitive === true && String(r.stream?.[0]?.content).includes(syntheticKey), JSON.stringify(r.stream?.[0]));
+  check("T8b 展开流带 sensitive:true 且隐藏原文",
+    r.stream?.[0]?.sensitive === true && r.stream[0].content === "[SENSITIVE EVENT REDACTED]" && !JSON.stringify(r).includes(syntheticKey));
 
   console.log(`\nexpand-test: ${pass} pass, ${fail} fail, sandbox=${SB}`);
   process.exit(fail ? 1 : 0);

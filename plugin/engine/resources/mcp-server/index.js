@@ -28,7 +28,7 @@
  *   memory_graph   {entity}  按实体（ref 值子串）反查相关纸条
  */
 import { readFileSync, readdirSync, existsSync, statSync, appendFileSync, writeFileSync } from "node:fs";
-import { listMemoryEntries } from "../../memory-retrieval.js";
+import { listMemoryEntries, visibleLegacyEntries } from "../../memory-retrieval.js";
 import { join, resolve, dirname, sep } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -82,7 +82,8 @@ function recallMemory(params) {
   const args = ["search", query, "--top", String(top)];
   if (params.since) args.push("--since", String(params.since));
   if (params.until) args.push("--until", String(params.until));
-  if (params.scope === "global" || params.scope === "workspace") args.push("--scope", params.scope);
+  if (params.scope !== undefined && !["global", "workspace"].includes(params.scope)) return text("scope 非法", true);
+  if (params.scope) args.push("--scope", params.scope);
   if (params.domain) args.push("--domain", String(params.domain));
   if (params.cross_domain === true) args.push("--cross-domain");
   const r = callCli(args);
@@ -215,8 +216,9 @@ function logTurn(params) {
 }
 
 function listMemories(params) {
+  if (params.scope !== undefined && !["global", "workspace"].includes(params.scope)) return text("scope 非法", true);
   // 月度分桶（2026-09-01）：枚举改条目级（桶条目+遗留单卡通吃），file 字段 = 虚拟路径（桶文件#id）
-  const entries = listMemoryEntries(MEM_DIR);
+  const entries = visibleLegacyEntries(ROOT, listMemoryEntries(MEM_DIR));
   const items = [];
   for (const e of entries) {
     const meta = e.meta || {};

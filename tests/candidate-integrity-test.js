@@ -14,7 +14,7 @@ for (const file of ["memory-cli.js", "memory-retrieval.js", "validate.js", "cand
   fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 }
 fs.mkdirSync(path.join(ROOT, "lib"), { recursive: true });
-fs.copyFileSync(path.join(REAL, "lib", "failopen.js"), path.join(ROOT, "lib", "failopen.js"));
+for (const file of ["lib/failopen.js", "lib/source-visibility.js"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 function run(args, env = {}) {
   const r = spawnSync(NODE, [path.join(ROOT, "memory-cli.js"), ...args, "--root", ROOT], { encoding: "utf8", timeout: 60000, env: { ...process.env, ...env } });
   let out = null;

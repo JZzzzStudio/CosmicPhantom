@@ -20,6 +20,7 @@ import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { listMemoryEntries, appendEntry } from "./memory-retrieval.js";
+import { sourceVisibility } from "./lib/source-visibility.js";
 
 const ENGINE_ROOT = dirname(fileURLToPath(import.meta.url));
 const ROOT = process.argv.includes("--root") ? process.argv[process.argv.indexOf("--root") + 1] : join(homedir(), ".cosmic-phantom");
@@ -101,7 +102,18 @@ function processDate(date) {
     batchUsed.add(n);
     return `${prefix}-${String(n).padStart(4, "0")}`;
   };
+  const sourceAllowed = sourceVisibility(ROOT);
+  let projectionBlocked = false;
   lines.forEach((line, idx) => {
+    if (/^## 会话/.test(line)) projectionBlocked = false;
+    const projection = /^<!-- cp-evt: (.+) -->\s*$/.exec(line);
+    if (projection) {
+      // Legacy projection marks a whole block. Refuse the block when an
+      // individual decision line cannot be separated from a withdrawn source.
+      projectionBlocked = projection[1].split(/\s+/).some(ref => !sourceAllowed(ref, "workspace"));
+      return;
+    }
+    if (projectionBlocked) return;
     const m = line.match(PAT);
     if (!m) return;
     const content = m[1].trim();

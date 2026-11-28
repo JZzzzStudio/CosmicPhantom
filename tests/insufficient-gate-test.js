@@ -14,7 +14,7 @@ fs.mkdirSync(path.join(ROOT, 'lib'), { recursive: true });
 for (const file of ['memory-cli.js', 'memory-retrieval.js', 'link-graph.js', 'skills-sync.js', 'package.json']) {
   fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 }
-fs.copyFileSync(path.join(REAL, 'lib', 'failopen.js'), path.join(ROOT, 'lib', 'failopen.js'));
+for (const file of ['lib/failopen.js', 'lib/source-visibility.js']) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 
 const syntheticCards = [
   ['守护', '守护进程应在 Agent 会话开始时启动。'],

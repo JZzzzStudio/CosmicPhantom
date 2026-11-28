@@ -12,7 +12,7 @@ for (const dir of ["memories", "candidates", "lib"]) fs.mkdirSync(path.join(ROOT
 for (const file of ["memory-cli.js", "legacy-memory-compat.js", "memory-retrieval.js", "candidates.js", "package.json", "link-graph.js", "skills-sync.js"]) {
   fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 }
-fs.copyFileSync(path.join(REAL, "lib", "failopen.js"), path.join(ROOT, "lib", "failopen.js"));
+for (const file of ["lib/failopen.js", "lib/source-visibility.js"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 
 function writeMemory(file, frontmatter, body) {
   fs.writeFileSync(path.join(ROOT, "memories", file), `---\n${frontmatter}\n---\n${body}\n`, "utf8");

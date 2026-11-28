@@ -20,7 +20,8 @@ import { loadInjectConfig } from "./inject-config.js";
 import { retrieveMemories, retrieveMemoriesHybrid, truncateUtf8 } from "./memory-retrieval.js";
 
 // K17/K18 同族补丁：支持 --root（INSTALL §4.1"所有脚本支持 --root"契约一致化）
-const ROOT = process.argv.includes("--root") ? process.argv[process.argv.indexOf("--root") + 1] : join(homedir(), ".cosmic-phantom");
+const rootIndex = process.argv.indexOf("--root");
+const ROOT = (rootIndex >= 0 && process.argv[rootIndex + 1]) || process.env.CP_ROOT || join(homedir(), ".cosmic-phantom");
 const MEM_DIR = join(ROOT, "memories");
 
 const INJECT_BLOCK = (items, meta, memoryBytes) => {

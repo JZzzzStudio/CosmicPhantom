@@ -16,7 +16,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { listMemoryEntries, mutateEntryById } from "./memory-retrieval.js";
+import { listMemoryEntries, mutateEntryById, visibleLegacyEntries } from "./memory-retrieval.js";
 
 const FM_RE = /^---\n([\s\S]*?)\n---/;
 
@@ -57,7 +57,11 @@ function parseIdList(raw) {
 
 // 扫描全部纸条（月度分桶：桶条目+遗留单卡统一按条目枚举），建立 id->位置、superseded_by 正向边、ref 列表
 function scan(root) {
-  const entries = listMemoryEntries(path.join(root, "memories"));
+  const all = listMemoryEntries(path.join(root, "memories"));
+  const entries = visibleLegacyEntries(root, all);
+  const visible = new Set(entries.map(entry => entry.id));
+  const hidden = new Set(all.filter(entry => !visible.has(entry.id)).map(entry => entry.id));
+  const visibleIds = value => parseIdList(value).filter(id => !hidden.has(id));
   const idToFile = {};
   const meta = {}; // id -> { superseded_by:[], supersedes:[], ref:[] }
   for (const e of entries) {
@@ -66,9 +70,9 @@ function scan(root) {
     idToFile[id] = e.file;
     const { fields } = parseFrontmatter(e.raw);
     meta[id] = {
-      superseded_by: parseIdList(fields.superseded_by),
-      supersedes: parseIdList(fields.supersedes),
-      ref: parseIdList(fields.ref),
+      superseded_by: visibleIds(fields.superseded_by),
+      supersedes: visibleIds(fields.supersedes),
+      ref: visibleIds(fields.ref),
     };
   }
   return { idToFile, meta, ids: Object.keys(meta) };

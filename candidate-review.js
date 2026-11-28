@@ -3,6 +3,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { assertSourceVisible, sourceVisibility } from "./lib/source-visibility.js";
 import { listCandidates, readCandidate, updateCandidateWithinLock, withCandidateLock, candidatePath } from "./candidates.js";
 
 const REVIEW_STATUSES = ["pending", "deferred", "confirmed", "rejected", "conflict"];
@@ -40,7 +41,9 @@ export function reviewCandidates(root, options = {}) {
     error.code = "REVIEW_STATUS_INVALID";
     throw error;
   }
+  const allows = sourceVisibility(root);
   const items = listCandidates(root)
+    .filter(candidate => allows(candidate.source_ref, candidate.scope))
     .filter((candidate) => !requested || requested === "all" || statusOf(candidate) === requested)
     .map(candidateSummary);
   return { count: items.length, items };
@@ -53,6 +56,7 @@ export function setCandidateReviewStatus(root, candidateId, status, actor = "use
     throw error;
   }
   return withCandidateLock(root, candidateId, () => updateCandidateWithinLock(root, candidateId, (current) => {
+    assertSourceVisible(root, current.source_ref, current.scope);
     if (current.state !== "candidate") {
       const error = new Error(`候选状态为 ${current.state}，不可${status === "deferred" ? "暂缓" : "恢复"}`);
       error.code = "CANDIDATE_STATE_INVALID";
@@ -71,7 +75,7 @@ export function setCandidateReviewStatus(root, candidateId, status, actor = "use
   }));
 }
 
-function parseSource(root, candidateId, sourceRef, expand, byteBudget, anchorOnly = false) {
+function parseSource(root, candidateId, sourceRef, expand, byteBudget, anchorOnly = false, scope) {
   const match = String(sourceRef || "").match(/^events\.db:cp-evt-v2:([a-f0-9]{32})$/i);
   if (!match) return {
     ok: true,
@@ -81,6 +85,8 @@ function parseSource(root, candidateId, sourceRef, expand, byteBudget, anchorOnl
     reason: "source_ref 不是受支持的 events.db 锚点",
   };
   const args = ["--experimental-sqlite", join(ENGINE_ROOT, "events.js"), "expand", "--evt", match[1], "--bytes", String(byteBudget), "--context", "1", "--anchor-first", "--root", root];
+  if (anchorOnly) args.push("--anchor-only");
+  if (scope === "global") args.push("--scope", "global");
   const child = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 30000, maxBuffer: 1024 * 1024 });
   let result;
   try { result = JSON.parse((child.stdout || "").trim().split(/\r?\n/).filter(Boolean).at(-1) || "{}"); }
@@ -171,7 +177,7 @@ function sourceBudget(requestedBytes) {
 function legacySource(root, candidateId, expand, bytes = 4000) {
   const candidate = readCandidate(root, candidateId);
   if (!candidate) return { ok: false, error: "候选不存在或格式非法", code: "CANDIDATE_NOT_FOUND" };
-  return parseSource(root, candidateId, candidate.source_ref, expand, bytes);
+  return parseSource(root, candidateId, candidate.source_ref, expand, bytes, false, candidate.scope);
 }
 
 export function candidateSource(root, candidateId) {
@@ -183,7 +189,7 @@ export function expandCandidateSource(root, candidateId, requestedBytes) {
 }
 
 export function domainCandidateSource(root, candidate, { expand, bytes } = {}) {
-  return parseSource(root, candidate.candidate_id, candidate.source?.source_ref, expand, sourceBudget(bytes), true);
+  return parseSource(root, candidate.candidate_id, candidate.source?.source_ref, expand, sourceBudget(bytes), true, candidate.scope);
 }
 
 export function previewCandidateConfirmation(root, candidateIds) {
@@ -197,10 +203,14 @@ export function previewCandidateConfirmation(root, candidateIds) {
     error.code = "CANDIDATE_BATCH_INVALID";
     throw error;
   }
+  const allows = sourceVisibility(root);
   const items = candidateIds.map((id) => {
     const candidate = readCandidate(root, id);
     if (!candidate) {
       return { candidate_id: id, valid: false, state: existsSync(candidatePath(root, id)) ? "invalid" : "missing", review_status: "invalid", reason: "候选不存在或格式非法" };
+    }
+    if (!allows(candidate.source_ref, candidate.scope)) {
+      return { candidate_id: id, valid: false, code: "SOURCE_UNAVAILABLE", reason: "来源不可用，或不适用于该作用域" };
     }
     const reviewStatus = statusOf(candidate);
     const canConfirm = candidate.state === "candidate" && reviewStatus === "pending";

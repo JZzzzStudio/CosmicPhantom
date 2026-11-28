@@ -18,7 +18,7 @@ function copy(relative) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.copyFileSync(path.join(REAL, relative), target);
 }
-for (const file of ["events.js", "package.json", "inject.js", "memory-retrieval.js", "identity-card.js", "inject-config.js", "inject.config.json", "current-state.js", "reply-policy.json", "resume-context.js", "session-adapter.js", "decision-cards.js", "validate.js", "memory-cli.js", "link-graph.js", "skills-sync.js", "embed.js", "embed-tokenizer.js", "lib/failopen.js"]) copy(file);
+for (const file of ["events.js", "package.json", "inject.js", "memory-retrieval.js", "identity-card.js", "inject-config.js", "inject.config.json", "current-state.js", "reply-policy.json", "resume-context.js", "session-adapter.js", "decision-cards.js", "validate.js", "memory-cli.js", "link-graph.js", "skills-sync.js", "embed.js", "embed-tokenizer.js", "lib/failopen.js", "lib/source-visibility.js"]) copy(file);
 writePublicState(SB);
 writePublicMemory(SB);
 writePublicContext(SB);

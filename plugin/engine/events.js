@@ -48,6 +48,7 @@ const PROJECTION_LOCK = join(ROOT, ".cp-projection.lock");
 const LOG = join(ROOT, "hook-errors.log");
 const END_WORDS = /(今天就到这|今天到这|收工|再见|不聊了|先这样|结束|休息|晚安|明天见|暂停|拜拜|\bbye\b|\bend\b|\bstop\b)/i; // K21：\b 边界
 const SENSITIVE = /(api[_-]?key|secret|passw(or)?d|token|cookie|authorization|bearer\s+\S)/i;
+const SENSITIVE_METADATA = /(?:api[_-]?key|secret|password|passwd|token|cookie|authorization)["']?\s*[:=]\s*["']?[^\s"',;}]{4,}|\bbearer\s+\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
 // 2026-08-17 收紧：删"不要"（否定指令/质疑高频误标，如"不要再让我指出来"被标决策）；
 //   触发词只留确定性决策语义；提问/质疑类由 decision-cards 侧二次过滤
 const DECISION = /(记住|记一下|改成|改为|偏好|禁止|一律|(决定|拍板|约定)[:：])/;   // 2026-09-01 词表收紧(用户拍板)：去掉 以后/必须/每次/规则/裸决定 宽命中(治决策卡滥产)，决定/拍板/约定 仅冒号显式形态命中 // ⭐决策触发词
@@ -169,6 +170,47 @@ function openDb() {
 }
 function metaGet(db, k) { const r = db.prepare("SELECT value FROM meta WHERE key=?").get(k); return r ? r.value : undefined; }
 function metaSet(db, k, v) { db.prepare("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(k, String(v)); }
+
+const REDACTED_EVENT = "[REDACTED]";
+const SENSITIVE_EVENT = "[SENSITIVE EVENT REDACTED]";
+
+function isAuditEvent(row) {
+  return row.instance === "redact" || row.instance === "purge-audit";
+}
+
+function isSensitiveEvent(row) {
+  return Number(row.sensitive ?? 0) !== 0 ||
+    [row.tool_calls, row.tool_name, row.source_ref].some(value => SENSITIVE_METADATA.test(String(value ?? "")));
+}
+
+// Read both the current tombstone table and the legacy append-only redact records.
+// Callers read this and their event rows inside the same database snapshot.
+function eventVisibility(db) {
+  const purged = new Set();
+  const redacted = new Set();
+  const legacyTargets = new Set();
+  const legacyMids = new Set();
+  const key = (instance, mid) => JSON.stringify([instance, String(mid)]);
+  for (const row of db.prepare("SELECT instance, mid, action FROM event_tombstones").all()) {
+    if (row.action === "purge") purged.add(key(row.instance, row.mid));
+    if (row.action === "redact") redacted.add(key(row.instance, row.mid));
+  }
+  for (const row of db.prepare("SELECT mid, content FROM events WHERE instance='redact'").all()) {
+    const marker = String(row.mid).replace(/^redact:/, "");
+    const header = String(row.content ?? "").split(/\sreason=/, 1)[0];
+    const target = header.match(/(?:^|\s)target=(\S+)/)?.[1];
+    if (target) legacyTargets.add(target);
+    if (marker.includes(":")) legacyTargets.add(marker);
+    else if (!target && marker) legacyMids.add(marker);
+  }
+  return (row) => {
+    const target = key(row.instance, row.mid);
+    if (purged.has(target)) return "purged";
+    if (isAuditEvent(row)) return "audit";
+    if (redacted.has(target) || legacyTargets.has(`${row.instance}:${row.mid}`) || legacyMids.has(String(row.mid))) return "redacted";
+    return isSensitiveEvent(row) ? "sensitive" : "public";
+  };
+}
 
 function sourceIdentityHealth(db) {
   try {
@@ -295,7 +337,7 @@ function ingestInternal(dbPath) {
         for (const r of rows) {
           const info = ins.run(inst.instance, r.id, r.session_id, r.role,
             typeof r.content === "string" ? r.content : (r.content ? JSON.stringify(r.content) : null),
-            r.tool_name || null, r.tool_calls || null, now, SENSITIVE.test(r.content || "") ? 1 : 0, null, r.session_id, localSourceRoot(), String(r.id));
+            r.tool_name || null, r.tool_calls || null, now, (SENSITIVE.test(r.content || "") || isSensitiveEvent(r)) ? 1 : 0, null, r.session_id, localSourceRoot(), String(r.id));
           ingested += Number(info.changes);
         }
         // 游标与事件同事务提交：事件未持久化 → 游标不前进（窗口 a）
@@ -342,7 +384,11 @@ function projectInternal() {
   let db;
   try {
     db = openDb();
-    const pending = db.prepare("SELECT e.* FROM events e LEFT JOIN projection p ON p.event_id=e.id WHERE p.event_id IS NULL AND e.instance NOT IN ('purge-audit','redact') AND NOT EXISTS (SELECT 1 FROM event_tombstones t WHERE t.instance=e.instance AND t.mid=CAST(e.mid AS TEXT) AND t.action='purge') ORDER BY e.id").all();
+    // Serialize appends with changes to flags/tombstones by other database writers.
+    db.exec("BEGIN IMMEDIATE");
+    const visibility = eventVisibility(db);
+    const pending = db.prepare("SELECT e.* FROM events e LEFT JOIN projection p ON p.event_id=e.id WHERE p.event_id IS NULL ORDER BY e.id").all()
+      .filter(e => ["public", "sensitive"].includes(visibility(e)));
     if (!pending.length) return { projected: 0, skipped: 0 };
     mkdirSync(DAILY_DIR, { recursive: true });
 
@@ -396,14 +442,17 @@ function projectInternal() {
       if (!fresh.length) continue;
 
       const marks = fresh.map(markerV2);
-      const title = String(sid).replace(/^session-/, "").split("-").slice(-2).join("-") || String(sid);
-      // 通道标注(2026-08-29 溯源优化):段头显示写入通道(instance→宿主名),回答"这条由谁写入"。
-      //   真源仍是 events.instance,此处仅投影展示;同组按 fresh[0] 取(同 session 同宿主)。
-      const channel = channelName(fresh[0].instance, sid, fresh[0].source_kind);
-      let block = `## 会话 ${title}（${fresh[0].ts}）· 通道：${channel}\n<!-- cp-evt: ${marks.join(" ")} -->\n`;
+      const publicEvent = fresh.find(e => !isSensitiveEvent(e));
+      const header = publicEvent
+        ? `## 会话 ${sessionTitle(sid)}（${publicEvent.ts}）· 通道：${channelName(publicEvent.instance, sid, publicEvent.source_kind)}`
+        : `## 会话（${date}）`;
+      let block = `${header}\n<!-- cp-evt: ${marks.join(" ")} -->\n`;
       let rendered = 0;
       for (const e of fresh) {
-        if (e.role === "user") {
+        if (isSensitiveEvent(e)) {
+          block += `- ${SENSITIVE_EVENT}\n`;
+          rendered += 1;
+        } else if (e.role === "user") {
           const text = filterProjectedUserText(e.content);
           if (text === null) { skipped += 1; continue; }
           // R1（2026-09-16 用户拍板）：宿主调用技能时会往对话塞 "Base directory for this skill: …"
@@ -444,6 +493,7 @@ function projectInternal() {
         return { projected, skipped, error: `daily 追加失败: ${e.message}` };
       }
     }
+    db.exec("COMMIT");
     return { projected, skipped };
   } catch (e) { logErr(`project: ${e.message}`); return { error: e.message }; }
   finally { try { db?.close(); } catch {} lock.release(); }
@@ -584,7 +634,8 @@ function normalizedInternal(input) {
         if (!nextMid.has(row.instance)) nextMid.set(row.instance, Number(maxMid.get(row.instance).m || 0));
         row.mid = nextMid.get(row.instance) + 1;
         nextMid.set(row.instance, row.mid);
-        ins.run(row.instance, row.mid, row.session, row.role, row.content, row.toolName, row.toolCalls, row.ts, SENSITIVE.test(row.content || "") ? 1 : 0, process.env.CP_HOST || null, row.session, localSourceRoot(), row.sourceId, row.revision, row.sourceKind, row.sourceRef, row.scope);
+        const sensitive = SENSITIVE.test(row.content || "") || isSensitiveEvent({ tool_name: row.toolName, tool_calls: row.toolCalls, source_ref: row.sourceRef });
+        ins.run(row.instance, row.mid, row.session, row.role, row.content, row.toolName, row.toolCalls, row.ts, Number(sensitive), process.env.CP_HOST || null, row.session, localSourceRoot(), row.sourceId, row.revision, row.sourceKind, row.sourceRef, row.scope);
         logged += 1;
       }
       if (conflicts.length) throw new Error(`来源身份冲突: ${conflicts.slice(0, 5).join(", ")}`);
@@ -980,7 +1031,7 @@ function purgeInternal(before, sensitiveOnly, opts = {}) {
 }
 
 // E-4（2026-10-28）：导出脱敏。本地库仍保留原文；只对导出文件打码。
-//   默认脱敏 sensitive=1 的 content；--include-sensitive 显式才带原文。
+//   --include-sensitive 只恢复未撤回的敏感事件。
 const REDACT_PATTERNS = [
   [/\bsk-[A-Za-z0-9_-]{8,}/g, "sk-****"],
   [/\bghp_[A-Za-z0-9]{20,}/g, "ghp_****"],
@@ -997,9 +1048,8 @@ function redactText(text) {
 }
 function safeExportText(text) {
   const original = String(text ?? "");
-  if (!original) return original;
-  const redacted = redactText(original);
-  return redacted === original ? "[SENSITIVE REDACTED]" : redacted;
+  // Preserve the legacy mask indicator without copying any surrounding text.
+  return redactText(original) === original ? "[SENSITIVE REDACTED]" : "[SENSITIVE REDACTED] ****";
 }
 
 function exportInternal(outDir, includeSensitive = false) {
@@ -1009,40 +1059,27 @@ function exportInternal(outDir, includeSensitive = false) {
   try {
     mkdirSync(outDir, { recursive: true });
     const f = join(outDir, `events-${Date.now()}.jsonl`);
-    const rows = db.prepare("SELECT e.id, e.instance, e.mid, e.session, e.role, e.content, e.tool_name, e.tool_calls, e.ts, e.sensitive, e.source_root, e.source_machine, e.source_id, e.source_revision, e.source_kind, e.source_ref, e.scope FROM events e WHERE NOT EXISTS (SELECT 1 FROM event_tombstones t WHERE t.instance=e.instance AND t.mid=CAST(e.mid AS TEXT) AND t.action='purge' ) ORDER BY e.id").all();
-    // 票 10：墓碑按 instance:mid 定位；单独 mid 不全局唯一。
-    const tombstones = new Map();
+    db.exec("BEGIN");
+    const visibility = eventVisibility(db);
+    const rows = db.prepare("SELECT id, instance, mid, session, role, content, tool_name, tool_calls, ts, sensitive, source_root, source_machine, source_id, source_revision, source_kind, source_ref, scope FROM events ORDER BY id").all();
+    let redacted = 0, buried = 0;
+    const outRows = [];
     for (const r of rows) {
-      if (r.instance !== "redact") continue;
-      const text = String(r.content || "");
-      const target = text.match(/target=([^\s]+)/)?.[1];
-      const m = /sha256:([0-9a-f]+)/.exec(text);
-      if (target) tombstones.set(target, m ? m[1] : "unknown");
-      else {
-        const legacyMid = String(r.mid || "").replace(/^redact:/, "");
-        if (legacyMid) tombstones.set(`legacy-mid:${legacyMid}`, m ? m[1] : "unknown");
+      const state = visibility(r);
+      if (state === "purged") continue;
+      if (state === "audit") {
+        outRows.push({ id: r.id, instance: r.instance, role: "event", content: "[AUDIT REDACTED]" });
+      } else if (state === "redacted" || (state === "sensitive" && !includeSensitive)) {
+        if (state === "redacted") buried += 1;
+        else redacted += 1;
+        outRows.push({
+          id: r.id, instance: r.instance, mid: r.mid, role: r.role, ts: r.ts, sensitive: r.sensitive,
+          content: state === "redacted" ? REDACTED_EVENT : safeExportText(r.content),
+        });
+      } else {
+        outRows.push(r);
       }
     }
-    let redacted = 0, buried = 0;
-    const outRows = rows.map(r => {
-      const targetKey = `${r.instance}:${r.mid}`;
-      const tombstone = tombstones.get(targetKey) || tombstones.get(`legacy-mid:${r.mid}`);
-      if (!includeSensitive && tombstone) {
-        buried += 1;
-        return { ...r, content: "[REDACTED] sha256:" + tombstone };
-      }
-      if (r.sensitive && !includeSensitive) {
-        redacted += 1;
-        return {
-          ...r,
-          content: safeExportText(r.content),
-          tool_calls: r.tool_calls == null ? null : safeExportText(r.tool_calls),
-          tool_name: r.tool_name == null ? null : safeExportText(r.tool_name),
-          source_ref: r.source_ref == null ? null : safeExportText(r.source_ref),
-        };
-      }
-      return r;
-    });
     writeFileSync(f, outRows.map(r => JSON.stringify(r)).join("\n") + "\n", "utf8");
     const inst = metaGet(db, "instance_id");
     return { exported: outRows.length, file: f, redacted, buried, includeSensitive, instance: inst ? (metaGet(db, "instance_short") || inst.slice(0, 8)) : null, cursor: Number(metaGet(db, "cursor") || 0) };
@@ -1086,13 +1123,16 @@ function buildEventIndex() {
   const db = openDb();
   try {
     const terms = loadContextTerms();
-    const rows = db.prepare("SELECT e.id, e.instance, e.mid, e.session, e.role, e.content, e.ts FROM events e WHERE e.sensitive = 0 AND NOT EXISTS (SELECT 1 FROM event_tombstones t WHERE t.instance=e.instance AND t.mid=CAST(e.mid AS TEXT) AND t.action='purge') ORDER BY e.id").all();
+    db.exec("BEGIN");
+    const visibility = eventVisibility(db);
+    const rows = db.prepare("SELECT id, instance, mid, session, role, content, ts, sensitive, tool_name, tool_calls, source_ref FROM events ORDER BY id").all()
+      .filter(row => visibility(row) === "public");
     const entries = [];
     for (const r of rows) {
       if (!r.content) continue;
       const x = extractIndex(r.content, terms);
       if (!x.paths.length && !x.errors.length && !x.decisions && !x.terms.length) continue;
-      entries.push({ id: r.id, mid: r.mid, ts: r.ts, role: r.role, session: r.session, ...x });
+      entries.push({ id: r.id, instance: r.instance, mid: r.mid, ts: r.ts, role: r.role, session: r.session, ...x });
     }
     // D-21（2026-10-28）：事件级因果边——决策事件 → 后续同会话的变更/结果事件（每条决策最多 3 条，总上限 500）。
     const causal = [];
@@ -1112,21 +1152,31 @@ function findEvents(opts) {
   const file = join(ROOT, "event-index.json");
   if (!existsSync(file)) return { error: "event-index.json 不存在，先跑 events.js index" };
   const idx = JSON.parse(readFileSync(file, "utf8"));
-  let hidden = new Set();
+  if (!existsSync(EVENTS_DB)) return { error: "events.db 不存在，拒绝读取 event-index" };
+  let db, visible;
   try {
-    const db = openDb();
-    hidden = new Set(db.prepare("SELECT id FROM events WHERE sensitive=1").all().map((row) => Number(row.id)));
-    db.close();
+    db = openDb();
+    db.exec("BEGIN");
+    const visibility = eventVisibility(db);
+    visible = new Map(db.prepare("SELECT id, instance, mid, ts, role, session, sensitive, tool_name, tool_calls, source_ref FROM events").all()
+      .filter(row => visibility(row) === "public").map(row => [row.id, row]));
   } catch (error) {
-    return { error: `无法核验敏感事件标记，拒绝读取 event-index: ${error.message}` };
-  }
-  const entries = (idx.entries || []).filter((entry) => !hidden.has(Number(entry.id)));
+    return { error: `无法核验事件可见性，拒绝读取 event-index: ${error.message}` };
+  } finally { try { db?.close(); } catch {} }
+  const entries = (idx.entries || []).filter(entry => {
+    const row = visible.get(entry.id);
+    // Old sidecars did not include instance. Check the identity fields they did store.
+    return row && (entry.instance == null || row.instance === entry.instance)
+      && row.mid === entry.mid && row.ts === entry.ts && row.role === entry.role && row.session === entry.session;
+  });
   const { term, path: pathArg, error: errorArg, decision, related } = opts;
   if (related) {
     const id = Number(related);
     const base = entries.find(e => e.id === id);
     if (!base) return { error: `事件 ${id} 不在证据目录（可能无标签或属于敏感事件）` };
-    const causalEdges = (idx.edges?.causal || []).filter(e => e.from === id || e.to === id).filter(e => !hidden.has(Number(e.from)) && !hidden.has(Number(e.to)));
+    const entryIds = new Set(entries.map(e => e.id));
+    const causalEdges = (idx.edges?.causal || []).filter(e =>
+      (e.from === id || e.to === id) && entryIds.has(e.from) && entryIds.has(e.to));
     const ids = new Set(causalEdges.flatMap(e => [e.from, e.to]));
     const relatedEntries = entries.filter(e => e.id !== id && (ids.has(e.id) || (base.terms || []).some(t => (e.terms || []).includes(t)) || (base.paths || []).some(p => (e.paths || []).includes(p)))).slice(0, 10).map(e => ({ id: e.id, ts: e.ts, role: e.role, session: e.session, terms: e.terms, paths: e.paths, errors: e.errors, decisions: e.decisions }));
     return { id, causal: causalEdges, related: relatedEntries, hint: relatedEntries.length ? "events.js expand --evt <id> 看原文" : null };
@@ -1157,49 +1207,55 @@ function expandPreview(text, max = 120) {
   return s.slice(0, cut) + "…";
 }
 
-function expandSessionRows(db, session, anchorEventId, budget, withToolCalls, context = 0, anchorFirst = false) {
-  const allRows = db.prepare("SELECT e.id, e.instance, e.mid, e.session, e.role, e.content, e.tool_name, e.tool_calls, e.ts, e.sensitive, e.source_id, e.source_revision, e.source_kind, e.source_ref, e.scope FROM events e WHERE e.session = ? AND NOT EXISTS (SELECT 1 FROM event_tombstones t WHERE t.instance=e.instance AND t.mid=CAST(e.mid AS TEXT) AND t.action='purge') ORDER BY e.id").all(session);
-  const anchorIndex = anchorEventId == null ? -1 : allRows.findIndex((row) => row.id === anchorEventId);
-  const contextRows = anchorIndex >= 0 && context > 0
-    ? allRows.slice(Math.max(0, anchorIndex - context), Math.min(allRows.length, anchorIndex + context + 1)).map((row, index) => ({ ...row, __seq: Math.max(0, anchorIndex - context) + index + 1 }))
-    : allRows.map((row, index) => ({ ...row, __seq: index + 1 }));
-  const rows = anchorFirst && anchorEventId != null
-    ? [...contextRows.filter((row) => row.id === anchorEventId), ...contextRows.filter((row) => row.id !== anchorEventId)]
-    : contextRows;
-  const redactedTargets = new Set();
-  for (const row of db.prepare("SELECT mid, content FROM events WHERE instance='redact'").all()) {
-    const content = String(row.content || "");
-    const target = content.match(/target=([^\s]+)/)?.[1];
-    if (target) redactedTargets.add(target);
-    else {
-      const legacyMid = String(row.mid || "").replace(/^redact:/, "");
-      if (legacyMid) redactedTargets.add(`legacy-mid:${legacyMid}`);
-    }
+function eventText(row, state) {
+  if (state === "redacted") return REDACTED_EVENT;
+  if (state === "sensitive") return SENSITIVE_EVENT;
+  return row.content ?? "";
+}
+
+function expandable(state) {
+  return state === "public" || state === "redacted" || state === "sensitive";
+}
+
+function expandSessionRows(db, visibility, session, anchorEventId, budget, withToolCalls, context = 0, anchorFirst = false, anchorOnly = false) {
+  const allRows = db.prepare("SELECT id, instance, mid, role, content, tool_name, tool_calls, ts, sensitive, source_id, source_revision, source_kind, source_ref, scope FROM events WHERE session = ? ORDER BY id").all(session)
+    .filter(row => expandable(visibility(row)))
+    .map((row, index) => ({ ...row, seq: index + 1, state: visibility(row) }));
+  const anchorIndex = allRows.findIndex(row => row.id === anchorEventId);
+  let rows = allRows;
+  if (anchorOnly) {
+    rows = anchorIndex >= 0 ? [allRows[anchorIndex]] : [];
+  } else if (anchorIndex >= 0) {
+    if (context > 0) rows = allRows.slice(Math.max(0, anchorIndex - context), anchorIndex + context + 1);
+    if (anchorFirst) rows = [allRows[anchorIndex], ...rows.filter(row => row.id !== anchorEventId)];
   }
   const list = [];
   let bytes = 0, truncated = false, anchorSeq = null;
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    const targetKey = `${r.instance}:${r.mid}`;
-    const isRedacted = redactedTargets.has(targetKey) || redactedTargets.has(`legacy-mid:${r.mid}`);
-    const isSensitive = Number(r.sensitive) === 1;
-    const ev = { seq: r.__seq, ts: r.ts, role: r.role, content: r.content ?? "", scope: r.scope || "workspace", source_id: r.source_id || null, source_revision: r.source_revision || 1, source_kind: r.source_kind || null, source_ref: r.source_ref || null };
-    if (isRedacted) ev.redacted = true;
-    if (isSensitive) ev.sensitive = true;
-    if (r.role === "tool" || r.tool_name) ev.tool_name = r.tool_name || undefined;
-    if (r.tool_calls) ev.tool_calls_bytes = Buffer.byteLength(String(r.tool_calls));
-    if (withToolCalls && r.tool_calls) { try { ev.tool_calls = JSON.parse(r.tool_calls); } catch { ev.tool_calls = r.tool_calls; } }
+  for (const r of rows) {
+    const ev = { seq: r.seq, ts: r.ts, role: r.role, content: eventText(r, r.state) };
+    if (r.state === "redacted") ev.redacted = true;
+    if (isSensitiveEvent(r)) ev.sensitive = true;
+    if (r.state === "public") {
+      Object.assign(ev, { scope: r.scope || "workspace", source_id: r.source_id || null, source_revision: r.source_revision || 1, source_kind: r.source_kind || null, source_ref: r.source_ref || null });
+      if (r.tool_name) ev.tool_name = r.tool_name;
+      if (r.tool_calls) ev.tool_calls_bytes = Buffer.byteLength(String(r.tool_calls));
+      if (withToolCalls && r.tool_calls) { try { ev.tool_calls = JSON.parse(r.tool_calls); } catch { ev.tool_calls = r.tool_calls; } }
+    }
     if (anchorEventId != null && r.id === anchorEventId) { ev.anchor = true; anchorSeq = ev.seq; }
     const size = Buffer.byteLength(JSON.stringify(ev));
     if (bytes + size > budget && list.length) { truncated = true; if (!anchorFirst) break; continue; }
     bytes += size; list.push(ev);
   }
+  const result = { anchorSeq, shown: list.length, truncated, bytes, budget, stream: list };
+  if (anchorOnly) return result;
   const firstUser = allRows.find(r => r.role === "user");
+  const publicRow = allRows.find(r => r.state === "public");
   return {
-    session, title: sessionTitle(session), channel: channelName(allRows[0]?.instance, session),
+    session: publicRow ? session : null, title: publicRow ? sessionTitle(session) : null,
+    channel: publicRow ? channelName(publicRow.instance, session) : null,
     startedAt: allRows[0]?.ts || null, events: allRows.length, users: allRows.filter(r => r.role === "user").length,
-    firstUser: firstUser ? expandPreview(firstUser.content) : null,
-    anchorSeq, shown: list.length, truncated, bytes, budget, stream: list,
+    firstUser: firstUser ? expandPreview(eventText(firstUser, firstUser.state)) : null,
+    ...result,
   };
 }
 
@@ -1208,49 +1264,71 @@ function expandInternal() {
   const budget = Math.max(2000, Number(get("--bytes")) || 20000);
   const withToolCalls = args.includes("--tool-calls");
   const evt = get("--evt"), sessionArg = get("--session"), dateArg = get("--date");
-  if (!evt && !sessionArg && !dateArg) return { error: "用法: expand --evt <cp-evt-v2锚点|instance前8位:mid> | --session <全名或唯一后缀> | --date <YYYY-MM-DD> [--bytes N] [--tool-calls]" };
+  if (!evt && !sessionArg && !dateArg) return { error: "用法: expand --evt <cp-evt-v2锚点|instance前8位:mid> [--anchor-only] | --session <全名或唯一后缀> | --date <YYYY-MM-DD> [--bytes N] [--tool-calls]" };
+  const anchorOnly = args.includes("--anchor-only");
+  if (anchorOnly && !evt) return { error: "--anchor-only 需搭配 --evt" };
+  const scopeArg = get("--scope");
+  if (args.includes("--scope") && !["global", "workspace"].includes(scopeArg)) return { error: "--scope 仅支持 global 或 workspace" };
   const db = openDb();
   try {
+    db.exec("BEGIN");
+    const eventState = eventVisibility(db);
+    const visibility = row => scopeArg && (row.scope || "workspace") !== scopeArg ? "out_of_scope" : eventState(row);
+    const context = Number(get("--context")) || 0;
+    const anchorFirst = args.includes("--anchor-first");
     if (evt) {
       const raw = String(evt).trim();
       const m2 = raw.match(/cp-evt-v2:([0-9a-f]{32})$/) || raw.match(/^([0-9a-f]{32})$/);
       if (m2) {
         const want = m2[1];
-        const rows = db.prepare("SELECT e.id, e.instance, e.mid FROM events e WHERE NOT EXISTS (SELECT 1 FROM event_tombstones t WHERE t.instance=e.instance AND t.mid=CAST(e.mid AS TEXT) AND t.action='purge') ORDER BY e.id").all();
-        const hit = rows.find(r => createHash("sha256").update(`${r.instance}\0${r.mid}`).digest("hex").slice(0, 32) === want);
+        const rows = db.prepare("SELECT id, instance, mid, session, sensitive, scope FROM events ORDER BY id").all();
+        const hit = rows.find(r => expandable(visibility(r)) && markerV2(r) === `cp-evt-v2:${want}`);
         if (!hit) return { error: "锚点未命中任何事件（cp-evt-v2 逐事件重算哈希比对）", evt: raw };
-        const full = db.prepare("SELECT session FROM events WHERE id = ?").get(hit.id);
-        return { mode: "evt", anchor: `cp-evt-v2:${want}`, ...expandSessionRows(db, full.session, hit.id, budget, withToolCalls, Number(get("--context")) || 0, args.includes("--anchor-first")) };
+        return { mode: "evt", anchor: `cp-evt-v2:${want}`, ...expandSessionRows(db, visibility, hit.session, hit.id, budget, withToolCalls, context, anchorFirst, anchorOnly) };
       }
       const ml = raw.match(/^([A-Za-z0-9_-]{1,64}):(-?\d+)$/);   // legacy 投影标记 = instance 前 8 位:mid
       if (ml) {
-        const hits = db.prepare("SELECT e.id, e.session FROM events e WHERE e.instance LIKE ? AND e.mid = ? AND NOT EXISTS (SELECT 1 FROM event_tombstones t WHERE t.instance=e.instance AND t.mid=CAST(e.mid AS TEXT) AND t.action='purge') ORDER BY e.id").all(`${ml[1]}%`, Number(ml[2]));
-        if (hits.length !== 1) return { error: `legacy 锚点命中 ${hits.length} 条事件（需唯一）`, evt: raw, candidates: hits.map(h => h.session) };
-        return { mode: "evt", anchor: raw, ...expandSessionRows(db, hits[0].session, hits[0].id, budget, withToolCalls, Number(get("--context")) || 0) };
+        const hits = db.prepare("SELECT id, instance, mid, session, sensitive, scope, tool_name, tool_calls, source_ref FROM events WHERE mid = ? ORDER BY id").all(ml[2])
+          .filter(r => r.instance.toLowerCase().startsWith(ml[1].toLowerCase()) && expandable(visibility(r)));
+        if (hits.length !== 1) return { error: `legacy 锚点命中 ${hits.length} 条事件（需唯一）`, evt: raw, candidates: anchorOnly ? [] : hits.filter(h => visibility(h) === "public").map(h => h.session) };
+        return { mode: "evt", anchor: raw, ...expandSessionRows(db, visibility, hits[0].session, hits[0].id, budget, withToolCalls, context, false, anchorOnly) };
       }
       return { error: "锚点格式不识别（支持 cp-evt-v2:<32hex> / <32hex> / instance前8位:mid）", evt: raw };
     }
     if (sessionArg) {
-      const all = db.prepare("SELECT DISTINCT session FROM events ORDER BY session").all().map(r => r.session);
-      const exact = all.filter(s => s === sessionArg);
-      const like = exact.length ? exact : all.filter(s => s.includes(sessionArg));
+      const sessions = new Set(), publicSessions = new Set();
+      for (const row of db.prepare("SELECT session, instance, mid, sensitive, scope, tool_name, tool_calls, source_ref FROM events ORDER BY session").all()) {
+        const state = visibility(row);
+        if (expandable(state)) sessions.add(row.session);
+        if (state === "public") publicSessions.add(row.session);
+      }
+      const like = sessions.has(sessionArg) ? [sessionArg] : [...sessions].filter(s => s.includes(sessionArg));
       if (like.length === 0) return { error: "无会话命中", session: sessionArg, hint: "expand --date <YYYY-MM-DD> 可列某日全部会话" };
-      if (like.length > 1) return { error: `后缀命中 ${like.length} 个会话（需唯一），请给更长片段`, candidates: like };
-      return { mode: "session", ...expandSessionRows(db, like[0], null, budget, withToolCalls) };
+      if (like.length > 1) return { error: `后缀命中 ${like.length} 个会话（需唯一），请给更长片段`, candidates: like.filter(s => publicSessions.has(s)) };
+      return { mode: "session", ...expandSessionRows(db, visibility, like[0], null, budget, withToolCalls) };
     }
     // --date：本地日期分组（与 projectInternal 同口径 localDate），列会话清单供 --session 下钻
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateArg)) return { error: "--date 需 YYYY-MM-DD" };
-    const rows = db.prepare("SELECT e.session, e.instance, e.role, e.content, e.ts FROM events e WHERE NOT EXISTS (SELECT 1 FROM event_tombstones t WHERE t.instance=e.instance AND t.mid=CAST(e.mid AS TEXT) AND t.action='purge') ORDER BY e.id").all();
+    const rows = db.prepare("SELECT session, instance, mid, role, content, ts, sensitive, scope, tool_name, tool_calls, source_ref FROM events ORDER BY id").all();
     const groups = new Map();
     for (const r of rows) {
-      if (localDate(r.ts) !== dateArg) continue;
-      if (!groups.has(r.session)) groups.set(r.session, { session: r.session, channel: channelName(r.instance, r.session), startedAt: r.ts, events: 0, users: 0, firstUser: null });
+      const state = visibility(r);
+      if (!expandable(state) || localDate(r.ts) !== dateArg) continue;
+      if (!groups.has(r.session)) groups.set(r.session, { session: null, title: null, channel: null, startedAt: r.ts, events: 0, users: 0, firstUser: null });
       const g = groups.get(r.session);
+      if (g.session === null && state === "public") {
+        g.session = r.session;
+        g.title = sessionTitle(r.session);
+        g.channel = channelName(r.instance, r.session);
+      }
       g.events += 1;
-      if (r.role === "user") { g.users += 1; if (g.firstUser === null) g.firstUser = r.content || ""; }
+      if (r.role === "user") {
+        g.users += 1;
+        if (g.firstUser === null) g.firstUser = expandPreview(eventText(r, state));
+      }
     }
-    const sessions = [...groups.values()].map(g => ({ ...g, title: sessionTitle(g.session), firstUser: g.firstUser === null ? null : expandPreview(g.firstUser) }));
-    return { mode: "date", date: dateArg, sessions, hint: sessions.length ? "expand --session <session> 下钻逐字事件流" : null };
+    const sessions = [...groups.values()];
+    return { mode: "date", date: dateArg, sessions, hint: sessions.some(g => g.session !== null) ? "expand --session <session> 下钻逐字事件流" : null };
   } finally { try { db.close(); } catch {} }
 }
 

@@ -29,7 +29,8 @@ import { join, dirname, basename, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { listMemoryFiles, listMemoryEntries, findEntry, appendEntry, mutateEntryById, bucketStats, loadMemoryDocs, normalizeText, readMemoryMeta, retrieveMemories, retrieveMemoriesHybrid, scoreMemoryDocs, tokenize, truncateUtf8 } from "./memory-retrieval.js";
+import { listMemoryFiles, listMemoryEntries, findEntry, appendEntry, mutateEntryById, bucketStats, loadMemoryDocs, normalizeText, readMemoryMeta, retrieveMemories, retrieveMemoriesHybrid, scoreMemoryDocs, tokenize, truncateUtf8, visibleLegacyEntries } from "./memory-retrieval.js";
+import { assertSourceVisible, sourceVisibility, sourcesVisible } from "./lib/source-visibility.js";
 import { backfillSupersedes, buildLinks, queryLinks, queryRefs, queryLineage, queryGraph, setField } from "./link-graph.js";
 import { checkSkillSync } from "./skills-sync.js";
 // Candidate storage is optional for legacy sandboxes that only exercise the active-memory path.
@@ -464,12 +465,16 @@ function cmdCandidate(args) {
   if (/[\r\n]/.test(actorValue) || actorValue.length > 120) return out({ error: "actor 非法：不能包含换行且不超过 120 字符", code: "INVALID_ACTOR" });
   if (sub === "list" || sub === "show") {
     const id = sub === "show" ? args[1] : undefined;
-    const items = id ? (readCandidate(ROOT, id) ? [readCandidate(ROOT, id)] : []) : listCandidates(ROOT, { state: candidateArg(args, "--state") });
+    const allows = sourceVisibility(ROOT);
+    const candidate = id ? readCandidate(ROOT, id) : null;
+    const items = (id ? (candidate ? [candidate] : []) : listCandidates(ROOT, { state: candidateArg(args, "--state") }))
+      .filter(item => allows(item.source_ref, item.scope));
     return out({ count: items.length, items });
   }
   if (sub === "migrate") {
     const apply = args.includes("--apply");
-    const entries = listMemoryEntries(MEM_DIR).filter(entry => String(entry.meta?.status || "").includes("待验证"));
+    const entries = visibleLegacyEntries(ROOT, listMemoryEntries(MEM_DIR))
+      .filter(entry => String(entry.meta?.status || "").includes("待验证"));
     const details = [];
     const kindOf = { 偏好: "preference", 规则: "rule", procedural: "rule", constraint: "rule", 术语: "term", 决策: "decision", 事件: "decision", 需求: "decision", 待办: "checkpoint" };
     for (const entry of entries) {
@@ -537,6 +542,7 @@ function cmdCandidate(args) {
     let result;
     try {
       result = withCandidateLock(ROOT, id, () => updateCandidateWithinLock(ROOT, id, (current) => {
+        assertSourceVisible(ROOT, current.source_ref, current.scope);
         if (current.state !== "candidate") throw new Error("只有 state=candidate 的候选可编辑");
         const next = { ...current, content: String(content).trim(), review_status: "pending" };
         if (candidateArg(args, "--source-ref")) throw new Error("source_ref 是原始证据指针，不可在编辑候选时覆盖");
@@ -589,6 +595,7 @@ function cmdCandidate(args) {
       let result;
       try {
         const candidate = readCandidate(ROOT, id);
+        if (candidate) assertSourceVisible(ROOT, candidate.source_ref, candidate.scope);
         if (!candidate) result = { kind: "missing", error: "候选不存在或格式非法" };
         else if (candidate.state === "confirmed") {
           const active = listMemoryEntries(MEM_DIR).find(entry => entry.id === candidate.active_memory_id
@@ -776,7 +783,8 @@ function cmdArrival(argsForArrival) {
 
 function cmdIndex(silent) {
   // 月度分桶：条目级索引（桶条目 path=桶文件#id）
-  const docs = listMemoryEntries(MEM_DIR).map(e => ({ path: e.virtualPath, id: e.id, tokens: tokenize(e.raw), mtime: statSync(e.file).mtimeMs }));
+  const docs = visibleLegacyEntries(ROOT, listMemoryEntries(MEM_DIR))
+    .map(e => ({ path: e.virtualPath, id: e.id, tokens: tokenize(e.raw), mtime: statSync(e.file).mtimeMs }));
   const idx = { builtAt: new Date().toISOString(), count: docs.length, docs: docs.map(d => ({ path: d.path, id: d.id, mtime: d.mtime })) };
   writeFileSync(INDEX_DB, JSON.stringify(idx, null, 2), "utf8");
   if (!silent) out({ indexed: docs.length, count: docs.length, db: INDEX_DB });
@@ -2002,7 +2010,7 @@ function viewDecls() {
 function renderCurrentView() {
   const lines = [];
   const groups = {};
-  for (const e of listMemoryEntries(MEM_DIR)) {
+  for (const e of visibleLegacyEntries(ROOT, listMemoryEntries(MEM_DIR))) {
     const meta = e.meta;
     if (meta.status && !meta.status.includes("当前")) continue;
     const body = e.raw.replace(/^---[\s\S]*?\n---\s*/, "").replace(/\s+/g, " ").slice(0, 80);
@@ -2243,7 +2251,8 @@ function cmdOrganize(args) {
 
 function cmdConfirm(args) {
   const now = new Date().toISOString();
-  const pending = listMemoryEntries(MEM_DIR).filter(e => (e.meta.status || "").includes("待验证"));
+  const pending = visibleLegacyEntries(ROOT, listMemoryEntries(MEM_DIR))
+    .filter(e => (e.meta.status || "").includes("待验证"));
   const mode = args[0];
   if (!mode || mode === "--list") {
     return out({ pending: pending.length, items: pending.map(p => ({ id: p.id, created: p.meta.created, file: p.virtualPath.split("#").pop() || p.file, snippet: p.raw.replace(/^---[\s\S]*?---/, "").trim().slice(0, 60) })) });
@@ -2373,11 +2382,11 @@ function cmdDomains(args = []) {
       result = memoryDomains.showMemoryVersion(ROOT, candidateArg(args, "--id"));
     } else if (resource === "candidate" && ["show", "source"].includes(action)) {
       const candidateId = candidateArg(args, "--id") || domainsPositionals(tail)[0];
-      const candidate = memoryDomains.getCandidate(ROOT, candidateId);
-      if (action === "show") result = { ok: true, candidate };
+      if (action === "show") result = { ok: true, candidate: memoryDomains.getCandidate(ROOT, candidateId) };
       else {
         if (!candidateReview) return out({ ok: false, error: "候选审阅模块不可用", code: "CANDIDATE_REVIEW_MODULE_MISSING" });
-        result = candidateReview.domainCandidateSource(ROOT, candidate, { expand: args.includes("--expand"), bytes: candidateArg(args, "--bytes") });
+        const pointer = memoryDomains.getCandidateSourcePointer(ROOT, candidateId);
+        result = candidateReview.domainCandidateSource(ROOT, pointer, { expand: args.includes("--expand"), bytes: candidateArg(args, "--bytes") });
       }
     } else if (resource === "candidate" && action === "classify") {
       result = memoryDomains.classifyCandidate(ROOT, { candidate_id: candidateArg(args, "--id"), primary_domain: candidateArg(args, "--domain"), domains: candidateArg(args, "--domains")?.split(",").map(value => value.trim()).filter(Boolean), ...options });
@@ -2739,6 +2748,10 @@ switch (cmd) {
     if (!hit) { out({ error: "记忆条目未命中", memory: q, hint: "传条目 id（如 20260807-0001）、文件名或路径" }); break; }
     if (all.filter(e => e.id === hit.id).length > 1) { out({ error: "同 id 条目多张（需唯一），人工裁决", id: hit.id }); break; }
     const meta = hit.meta;
+    if (!sourcesVisible(sourceVisibility(ROOT), meta.scope, meta.source, meta.candidateSourceRef)) {
+      out({ error: "来源不可用，或不适用于该作用域", code: "SOURCE_UNAVAILABLE" });
+      break;
+    }
     const sm = String(meta.source || "").match(/daily\/(\d{4}-\d{2}-\d{2})\.md/);
     const date = sm ? sm[1] : String(meta.created || "").slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { out({ error: "条目无可用锚点（source 非 daily 指针且 created 无日期）", id: meta.id || q, source: meta.source || null, created: meta.created || null }); break; }

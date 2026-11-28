@@ -18,7 +18,7 @@ for (const file of [
 ]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 writePublicState(ROOT);
 writePublicMemory(ROOT);
-fs.copyFileSync(path.join(REAL, "lib", "failopen.js"), path.join(ROOT, "lib", "failopen.js"));
+for (const file of ["lib/failopen.js", "lib/source-visibility.js"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 
 const PENDING = "SURFACE_PENDING_candidate_must_not_appear";
 const RAW = "SURFACE_RAW_daily_must_not_appear";

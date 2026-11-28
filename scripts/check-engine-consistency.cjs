@@ -16,7 +16,7 @@ const files = [
   "identity-card.js", "inject-config.js", "inject.js", "legacy-memory-compat.js", "link-graph.js", "log_turn.js", "memory-cli.js",
   "memory-domains.js", "memory-retrieval.js", "privacy-probe.js", "reply-check.js", "resume-context.js", "session-adapter.js",
   "skills-sync.js", "tag-normalize.js", "topic-tree.js", "validate.js",
-  "lib/binary-vec.js", "lib/failopen.js", "lib/sync-check.js", "lib/verify-absorbed.js", "resources/mcp-server/index.js",
+  "lib/binary-vec.js", "lib/failopen.js", "lib/memory-feedback.js", "lib/source-visibility.js", "lib/sync-check.js", "lib/verify-absorbed.js", "resources/mcp-server/index.js",
 ];
 const hash = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 for (const rel of files) {

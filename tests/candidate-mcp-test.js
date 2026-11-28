@@ -22,7 +22,7 @@ for (const file of engineFiles) {
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   fs.copyFileSync(src, dst);
 }
-for (const file of ["lib/failopen.js"]) {
+for (const file of ["lib/failopen.js", "lib/source-visibility.js"]) {
   fs.mkdirSync(path.dirname(path.join(ENGINE, file)), { recursive: true });
   fs.copyFileSync(path.join(REAL, file), path.join(ENGINE, file));
 }
@@ -157,7 +157,12 @@ const hugeSource = rpc([{ name: "candidate_source", arguments: { candidateId: js
 check("oversized anchor is refused when serialized metadata cannot fit the budget", hugeLogged.out?.logged === true && json(hugeSource.rows[0])?.code === "SOURCE_BUDGET_EXCEEDED", text(hugeSource.rows[0]));
 const sensitiveRow = rows.find((row) => Number(row.sensitive) === 1);
 const sensitiveCandidate = rpc([{ name: "store_memory", arguments: { content: "敏感邻居的候选审阅边界", kind: "decision", sourceRef: `events.db:cp-evt-v2:${require("node:crypto").createHash("sha256").update(`${sensitiveRow.instance}\0${sensitiveRow.mid}`).digest("hex").slice(0, 32)}`, confidence: 0.95, scope: "workspace", actor: "user" } }]);
-const sensitiveId = json(sensitiveCandidate.rows[0])?.candidate_id;
+const sensitiveStored = json(sensitiveCandidate.rows[0]);
+const sensitiveId = sensitiveStored?.candidate_id;
+check("store_memory preserves pending creation for a sensitive source", sensitiveStored?.added === true && sensitiveStored?.state === "candidate" && Boolean(sensitiveId));
+const sensitiveConfirmation = rpc([{ name: "confirm_candidates", arguments: { candidateIds: [sensitiveId], actor: "user" } }]);
+const sensitiveConfirmed = json(sensitiveConfirmation.rows[0]);
+check("confirm_candidates blocks activation from a sensitive source", sensitiveConfirmed?.confirmed === 0 && sensitiveConfirmed.missing?.some((item) => item.id === sensitiveId && item.code === "SOURCE_UNAVAILABLE"), text(sensitiveConfirmation.rows[0]));
 const purge = cli(["events", "purge", "--sensitive-only", "--confirm", "--reason", "test logical purge", "--allow-after-push"]);
 const afterPurge = rpc([{ name: "candidate_source", arguments: { candidateId: sensitiveId, expand: true, bytes: 2000 } }]);
 check("purged neighbor is excluded from candidate source", purge.out?.purged >= 1 && json(afterPurge.rows[0])?.available === false && !text(afterPurge.rows[0]).includes("SECRET_NEIGHBOR"), `${JSON.stringify(purge.out)} ${text(afterPurge.rows[0])}`);

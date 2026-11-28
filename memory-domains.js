@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { assertSourceVisible, sourceVisibility, sourcesVisible } from "./lib/source-visibility.js";
 
 export const MEMORY_DOMAINS = ["project", "preference", "knowledge"];
 export const MEMORY_SCOPES = ["global", "workspace"];
@@ -166,6 +167,7 @@ function reviewStatus(candidate) { return candidate.review_status || (candidate.
 function candidateEntityId(candidateId) { return `ent-${sha256(candidateId).slice(0, 24)}`; }
 function locateMutableCandidate(root, candidateId) {
   const located = locateCandidate(root, candidateId);
+  assertSourceVisible(root, located.candidate.source?.source_ref, located.candidate.scope);
   if (located.candidate.state === "candidate" && reviewStatus(located.candidate) !== "rejected" &&
       MEMORY_DOMAINS.some(primary_domain => existsSync(entityPath(root, { primary_domain, entity_id: candidateEntityId(candidateId) })))) {
     fail("该候选的记忆已写入，请重试原确认以补齐审计", "CONFIRMATION_RECOVERY_REQUIRED");
@@ -235,6 +237,7 @@ export function createCandidate(root, input = {}) {
   const itemScope = scope(input.scope || "workspace");
   const source = safeSource({ source_ref: input.source_ref, source_kind: input.source_kind });
   return withWriteLock(root, base => {
+    assertSourceVisible(base, source.source_ref, itemScope);
     ensureProductLayout(base);
     const candidateId = input.candidate_id === undefined ? `cand-${randomUUID()}` : id(input.candidate_id, "candidate_id");
     if (candidateRecords(base).some(path => readJson(path).candidate_id === candidateId)) fail(`candidate_id 已存在: ${candidateId}`, "CANDIDATE_EXISTS_CONFLICT");
@@ -277,8 +280,10 @@ export function listCandidates(root, options = {}) {
   const requested = options.review_status;
   if (requested !== undefined && requested !== "all" && !REVIEW_STATUSES.includes(requested)) fail(`review_status 不支持: ${requested}`, "REVIEW_STATUS_INVALID");
   const records = new Map();
+  const allows = sourceVisibility(root);
   for (const path of candidateRecords(root)) {
     const candidate = readJson(path), status = reviewStatus(candidate);
+    if (!allows(candidate.source?.source_ref, candidate.scope)) continue;
     if (requested && requested !== "all" && requested !== status) continue;
     if (!requested && !["pending", "deferred"].includes(status)) continue;
     records.set(candidate.candidate_id, {
@@ -291,7 +296,16 @@ export function listCandidates(root, options = {}) {
   return [...records.values()].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || a.candidate_id.localeCompare(b.candidate_id));
 }
 
-export function getCandidate(root, candidateId) { return locateCandidate(root, candidateId).candidate; }
+export function getCandidate(root, candidateId) {
+  const candidate = locateCandidate(root, candidateId).candidate;
+  assertSourceVisible(root, candidate.source?.source_ref, candidate.scope);
+  return candidate;
+}
+
+export function getCandidateSourcePointer(root, candidateId) {
+  const candidate = locateCandidate(root, candidateId).candidate;
+  return { candidate_id: candidate.candidate_id, source: candidate.source, scope: candidate.scope };
+}
 
 export function classifyCandidate(root, options = {}) {
   const actor = authorized(options, "候选归类");
@@ -372,6 +386,7 @@ export function rejectCandidate(root, options = {}) {
 }
 
 function confirmationPreview(root, candidate) {
+  assertSourceVisible(root, candidate.source?.source_ref, candidate.scope);
   if (candidate.state !== "candidate" || reviewStatus(candidate) !== "pending") fail("只有待审候选可以确认", "CANDIDATE_NOT_PENDING");
   if (!candidate.primary_domain) fail("候选必须先由用户明确选择 primary_domain", "PRIMARY_DOMAIN_REQUIRED");
   const domains = normalizeDomains(candidate.primary_domain, candidate.domains);
@@ -416,6 +431,7 @@ export function confirmCandidate(root, options = {}) {
           existing?.entity.entity_id !== entityId || existing.entity.candidate_id !== candidateId || !first) {
         fail("确认审计缺少对应记忆", "CONFIRMATION_CONFLICT");
       }
+      assertEntitySourceVisible(base, existing.entity);
       if (first.confirmation?.preview_hash) requirePreview(options.preview_hash, first.confirmation.preview_hash);
       return { ok: true, write_state: "committed", idempotent: true, candidate: archived, memory: currentVersion(existing.entity), path: existing.path, candidate_audit: auditPath };
     }
@@ -460,38 +476,21 @@ export function confirmCandidate(root, options = {}) {
   });
 }
 
-function directSource(root, ref) {
+function directSource(root, ref, itemScope) {
   const sourceRef = text(ref, "source_ref");
   if (/^manual:[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(sourceRef)) return { kind: "manual", source_ref: sourceRef };
-  const anchor = /^events\.db:cp-evt-v2:([a-f0-9]{32})$/.exec(sourceRef)?.[1];
-  if (!anchor) fail("来源须为 manual:<标识> 或标准事件锚点", "SOURCE_INVALID");
-  const file = join(root, "events.db");
-  if (!existsSync(file)) fail("找不到来源事件库", "SOURCE_UNAVAILABLE");
-  let db;
-  try {
-    const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
-    db = new DatabaseSync(file, { readOnly: true });
-    const rows = db.prepare(`SELECT e.instance, e.mid FROM events e
-      WHERE e.sensitive = 0 AND e.role = 'user' AND length(trim(e.content)) > 0
-      AND NOT EXISTS (SELECT 1 FROM event_tombstones t WHERE t.instance=e.instance AND t.mid=CAST(e.mid AS TEXT) AND t.action='purge')
-      AND NOT EXISTS (SELECT 1 FROM events r WHERE r.instance='redact' AND (
-        r.mid='redact:' || e.instance || ':' || e.mid OR
-        (instr(COALESCE(r.content,''), 'target=')=0 AND r.mid='redact:' || e.mid)))`).iterate();
-    for (const row of rows) {
-      if (sha256(`${row.instance}\0${row.mid}`).slice(0, 32) === anchor) return { kind: "user_said", source_ref: sourceRef };
-    }
-  } catch {
-    fail("来源事件库无法只读校验", "SOURCE_UNAVAILABLE");
-  } finally { db?.close(); }
-  fail("事件来源不存在、不可用或不是用户消息", "SOURCE_UNAVAILABLE");
+  if (!/^events\.db:cp-evt-v2:[a-f0-9]{32}$/.test(sourceRef)) fail("来源须为 manual:<标识> 或标准事件锚点", "SOURCE_INVALID");
+  assertSourceVisible(root, sourceRef, itemScope, { requireUser: true });
+  return { kind: "user_said", source_ref: sourceRef };
 }
 
 export function previewDirectActivation(root, options = {}) {
   const primary = domain(options.primary_domain, "primary_domain");
+  const itemScope = scope(text(options.scope, "scope"));
   const preview = {
     activation_mode: "explicit_direct", candidate_id: null, content: content(options.content), primary_domain: primary,
-    domains: normalizeDomains(primary, options.domains), scope: scope(text(options.scope, "scope")),
-    source: directSource(baseOf(root), options.source_ref),
+    domains: normalizeDomains(primary, options.domains), scope: itemScope,
+    source: directSource(baseOf(root), options.source_ref, itemScope),
   };
   return { ok: true, preview, preview_hash: previewHash(root, "activate", preview) };
 }
@@ -526,8 +525,17 @@ function originalEventRef(entity) {
   return /^events\.db:cp-evt-v2:[a-f0-9]{32}$/.test(ref) ? ref : null;
 }
 
+function entitySourceVisible(allows, entity) {
+  return sourcesVisible(allows, entity.scope, entity.source?.source_ref, entity.source?.legacy_source, entity.source?.legacy_candidate_source_ref);
+}
+
+function assertEntitySourceVisible(root, entity) {
+  if (!entitySourceVisible(sourceVisibility(root), entity)) fail("来源不可用，或不适用于该作用域", "SOURCE_UNAVAILABLE");
+}
+
 export function showMemoryVersion(root, memoryId) {
   const { entity } = locateEntity(root, memoryId);
+  assertEntitySourceVisible(root, entity);
   const version = memoryId === entity.entity_id ? currentVersion(entity) : entity.versions.find(item => item.memory_id === memoryId);
   if (!version) fail("找不到指定记忆版本", "MEMORY_NOT_FOUND");
   return {
@@ -553,10 +561,12 @@ export function searchMemories(root, options = {}) {
   const itemScope = scope(options.scope === undefined ? "workspace" : options.scope);
   const query = normalizeQuery(options.query);
   const results = [];
+  const allows = sourceVisibility(root);
   for (const path of entityFiles(root)) {
     const entity = readJson(path), version = currentVersion(entity);
     if (!version || version.state !== "active" || entity.scope !== itemScope) continue;
     if (requested && !entity.domains.includes(requested)) continue;
+    if (!entitySourceVisible(allows, entity)) continue;
     if (!matches(query, `${version.content} ${entity.primary_domain} ${entity.domains.join(" ")}`)) continue;
     results.push({
       memory_id: version.memory_id, entity_id: entity.entity_id, version: version.version,
@@ -583,9 +593,10 @@ export function residentDomainDocs(root, options = {}) {
 
 export function activeDomainDocs(root, accepts = () => true) {
   const docs = [];
+  const allows = sourceVisibility(root);
   for (const filePath of entityFiles(root)) {
     const entity = readJson(filePath), version = currentVersion(entity);
-    if (!version || version.state !== "active" || !accepts(entity)) continue;
+    if (!version || version.state !== "active" || !accepts(entity) || !entitySourceVisible(allows, entity)) continue;
     const title = String(version.content.split("\n")[0] || "").trim().slice(0, 60) || entity.entity_id;
     const meta = {
       id: version.memory_id, created: version.created_at, status: "🟢当前", scope: entity.scope, title,
@@ -600,6 +611,7 @@ export function activeDomainDocs(root, accepts = () => true) {
 }
 
 function correctionPreview(root, entity, expectedId, nextContent) {
+  assertEntitySourceVisible(root, entity);
   const old = currentVersion(entity);
   if (!old || old.state !== "active") fail("记忆当前不可纠正", "MEMORY_NOT_ACTIVE");
   if (expectedId !== old.memory_id) fail(`当前卡已变更为 ${old.memory_id}，请查看后重新预览`, "MEMORY_VERSION_STALE");
@@ -634,6 +646,7 @@ function verifyCorrection(root, entity, old, next) {
 
 export function reverifyCorrection(root, memoryId) {
   const { entity } = locateEntity(root, memoryId);
+  assertEntitySourceVisible(root, entity);
   const next = currentVersion(entity);
   if (next?.memory_id !== memoryId) fail("该卡已不是当前版本", "MEMORY_VERSION_STALE");
   const old = entity.versions.find(version => version.memory_id === next.supersedes_memory_id);

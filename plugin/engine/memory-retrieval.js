@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync, mkdirSync, renameSync,
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { recordCall, recordFallback } from "./lib/failopen.js";
+import { sourceVisibility, sourcesVisible } from "./lib/source-visibility.js";
 // T03：图精炼模块按需加载（沙箱测试只复制根文件时会缺依赖 → 缺就退化为不启用，绝不阻塞检索）
 let refineGraph = null, buildEdgesLocal = null, loadEntitiesLocal = null;
 try {
@@ -473,7 +474,14 @@ function applyRefine(ranked, docs, options) {
   } catch { recordFallback("retrieval.refine", "exception"); return ranked; }
 }
 
+export function visibleLegacyEntries(root, entries) {
+  const allows = sourceVisibility(root);
+  return entries.filter(({ meta }) => meta?.scope !== "agent" &&
+    sourcesVisible(allows, meta?.scope || "global", meta?.source, meta?.candidateSourceRef));
+}
+
 function mergeDomainDocs(legacyDocs, options) {
+  if (options.root) legacyDocs = visibleLegacyEntries(options.root, legacyDocs);
   if (!options.root || options.domainMode === "off" || process.env.CP_DOMAIN_AWARE === "0") return { docs: legacyDocs };
   if (!existsSync(join(options.root, "domains"))) return { docs: legacyDocs };
   if (!residentDomainDocs) { recordFallback("retrieval.domain", "module-missing"); return { docs: legacyDocs, domainFallback: { reason: "module-missing" } }; }

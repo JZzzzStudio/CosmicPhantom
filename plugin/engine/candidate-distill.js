@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { makeCandidate, readCandidate, saveCandidate, withCandidateLock, candidatePath } from "./candidates.js";
 import { distillEventCandidate, hasDomainCandidate } from "./memory-domains.js";
+import { sensitiveSourceMetadata } from "./lib/source-visibility.js";
 
 const DEFAULT_LIMIT = 5000;
 const MAX_CONTENT_BYTES = 4000;
@@ -58,7 +59,7 @@ function sourceIdentity(event) {
 }
 
 function isSensitive(event) {
-  if (Number(event.sensitive) === 1) return true;
+  if (Number(event.sensitive ?? 0) !== 0 || sensitiveSourceMetadata(event)) return true;
   return /(?:api[\s_-]?key|secret|passw(?:or)?d|token|cookie|authorization|bearer\s+\S|密码|密钥|私钥|口令|验证码|授权码|访问令牌)/iu.test(String(event.content || ""));
 }
 
@@ -91,7 +92,7 @@ function readEvents(root, options) {
         OR (instr(COALESCE(r.content, ''), 'target=') = 0 AND r.mid = 'redact:' || e.mid)
       ))`];
     const params = [];
-    if (tombstones) where.push("NOT EXISTS (SELECT 1 FROM event_tombstones t WHERE t.instance=e.instance AND t.mid=CAST(e.mid AS TEXT) AND t.action='purge')");
+    if (tombstones) where.push("NOT EXISTS (SELECT 1 FROM event_tombstones t WHERE t.instance=e.instance AND t.mid=CAST(e.mid AS TEXT) AND t.action IN ('purge', 'redact'))");
     if (options.scope) { where.push("COALESCE(e.scope, 'workspace') = ?"); params.push(options.scope); }
     if (options.since) { where.push("e.ts >= ?"); params.push(`${options.since}T00:00:00.000Z`); }
     if (options.until) { where.push("e.ts < ?"); params.push(`${options.until}T00:00:00.000Z`); }
@@ -100,6 +101,7 @@ function readEvents(root, options) {
       "e.id", "e.instance", "e.mid", optional("session", "''"), "e.role", "e.content", "e.ts",
       optional("sensitive", "0"), optional("source_id", "NULL"), optional("source_revision", "1"),
       optional("source_kind", "NULL"), optional("source_ref", "NULL"), optional("scope", "'workspace'"),
+      optional("tool_name", "NULL"), optional("tool_calls", "NULL"),
     ].join(", ")} FROM events e WHERE ${where.join(" AND ")} ORDER BY e.id ASC LIMIT ?`;
     params.push(options.limit + 1);
     const fetched = db.prepare(sql).all(...params);

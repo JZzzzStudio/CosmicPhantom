@@ -128,6 +128,7 @@ reply-policy.json
 - `npm run test:memory-domains`：验证三域 API/CLI 的授权门、数据布局、域可见性和纠错。
 - `node tests/domain-write-guards-test.mjs`：在临时实例验证预览失效、确认中断恢复、纠错补验与直写审计。
 - `npm run test:task-consumption` 在临时实例验证打包版的搜索、注入、查询召回和 MCP 检索。
+- `npm run test:privacy-egress` 在临时实例验证打包版的来源撤回、派生记忆隐藏、导出及重放。
 - `npm run plugin:test`：通用插件清单、配置、生命周期、数据保留和标准事件幂等测试。
 - `npm run plugin:check` / `npm run plugin:pack`：插件包校验和可分发目录包生成。
 - `tests/legacy/`：旧接入端、旧 watcher 和旧打包链测试。

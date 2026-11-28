@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { listMemoryEntries, visibleLegacyEntries } from "./memory-retrieval.js";
 import { join } from "node:path";
 import { loadCurrentState } from "./current-state.js";
 import { loadInjectConfig } from "./inject-config.js";
@@ -81,18 +82,13 @@ function activeMemoryBlock(root, quota = 420) {
   const memoryDir = join(root, "memories");
   if (!existsSync(memoryDir)) return "";
   try {
-    const files = readdirSync(memoryDir, { recursive: true })
-      .filter(file => String(file).endsWith(".md") && !String(file).split(/[\\/]/).at(-1).startsWith(".tmp-"));
     const lines = [];
-    for (const relative of files) {
-      const raw = readFileSync(join(memoryDir, relative), "utf8").replace(/^\uFEFF/, "");
-      for (const block of raw.split(/^\s*§{3,}\s*$/m)) {
-        if (!/^---\n/.test(block) || !/^status:\s*🟢当前\s*$/m.test(block)) continue;
-        const body = block.replace(/^---[\s\S]*?---\s*/, "");
-        const first = body.split("\n").map(line => line.trim()).find(Boolean);
-        if (!first) continue;
-        lines.push(`- ${escapeXml(truncateUtf8(first, 140))}`);
-      }
+    const entries = visibleLegacyEntries(root, listMemoryEntries(memoryDir));
+    for (const entry of entries) {
+      if (entry.meta?.status !== "🟢当前") continue;
+      const body = entry.raw.replace(/^---[\s\S]*?---\s*/, "");
+      const first = body.split("\n").map(line => line.trim()).find(Boolean);
+      if (first) lines.push(`- ${escapeXml(truncateUtf8(first, 140))}`);
     }
     return truncateUtf8(lines.slice(-6).join("\n"), quota);
   } catch (error) {
