@@ -71,14 +71,12 @@ export function setCandidateReviewStatus(root, candidateId, status, actor = "use
   }));
 }
 
-function parseSource(root, candidateId, expand, byteBudget = 4000) {
-  const candidate = readCandidate(root, candidateId);
-  if (!candidate) return { ok: false, error: "候选不存在或格式非法", code: "CANDIDATE_NOT_FOUND" };
-  const match = String(candidate.source_ref || "").match(/^events\.db:cp-evt-v2:([a-f0-9]{32})$/i);
+function parseSource(root, candidateId, sourceRef, expand, byteBudget, anchorOnly = false) {
+  const match = String(sourceRef || "").match(/^events\.db:cp-evt-v2:([a-f0-9]{32})$/i);
   if (!match) return {
     ok: true,
     candidate_id: candidateId,
-    source_ref: candidate.source_ref,
+    source_ref: sourceRef,
     available: false,
     reason: "source_ref 不是受支持的 events.db 锚点",
   };
@@ -90,7 +88,7 @@ function parseSource(root, candidateId, expand, byteBudget = 4000) {
   if (child.status !== 0 || result.error) return {
     ok: true,
     candidate_id: candidateId,
-    source_ref: candidate.source_ref,
+    source_ref: sourceRef,
     available: false,
     reason: result.error || child.stderr || "source lookup failed",
     code: "SOURCE_UNAVAILABLE",
@@ -98,23 +96,19 @@ function parseSource(root, candidateId, expand, byteBudget = 4000) {
   const source = {
     ok: true,
     candidate_id: candidateId,
-    source_ref: candidate.source_ref,
+    source_ref: sourceRef,
     available: true,
     mode: result.mode,
-    session: result.session,
-    title: result.title,
-    channel: result.channel,
-    startedAt: result.startedAt,
-    events: result.events,
-    users: result.users,
+    ...(anchorOnly ? {} : {
+      session: result.session, title: result.title, channel: result.channel, startedAt: result.startedAt,
+      events: result.events, users: result.users, shown: result.shown, bytes: result.bytes,
+    }),
     anchorSeq: result.anchorSeq,
-    shown: result.shown,
     truncated: result.truncated,
-    bytes: result.bytes,
     budget: result.budget,
   };
   if (expand) {
-    const stream = (result.stream || []).map((event) => ({
+    const stream = (result.stream || []).filter(event => !anchorOnly || event.anchor).map((event) => ({
       seq: event.seq,
       ts: event.ts,
       role: event.role,
@@ -164,18 +158,32 @@ function parseSource(root, candidateId, expand, byteBudget = 4000) {
   return source;
 }
 
-export function candidateSource(root, candidateId) {
-  return parseSource(root, candidateId, false);
-}
-
-export function expandCandidateSource(root, candidateId, requestedBytes = 4000) {
+function sourceBudget(requestedBytes) {
   const bytes = requestedBytes === undefined || requestedBytes === null || requestedBytes === "" ? 4000 : Number(requestedBytes);
   if (!Number.isInteger(bytes) || bytes < 2000 || bytes > 8000) {
     const error = new Error("bytes 必须是 2000~8000 的整数");
     error.code = "SOURCE_BUDGET_INVALID";
     throw error;
   }
-  return parseSource(root, candidateId, true, bytes);
+  return bytes;
+}
+
+function legacySource(root, candidateId, expand, bytes = 4000) {
+  const candidate = readCandidate(root, candidateId);
+  if (!candidate) return { ok: false, error: "候选不存在或格式非法", code: "CANDIDATE_NOT_FOUND" };
+  return parseSource(root, candidateId, candidate.source_ref, expand, bytes);
+}
+
+export function candidateSource(root, candidateId) {
+  return legacySource(root, candidateId, false);
+}
+
+export function expandCandidateSource(root, candidateId, requestedBytes) {
+  return legacySource(root, candidateId, true, sourceBudget(requestedBytes));
+}
+
+export function domainCandidateSource(root, candidate, { expand, bytes } = {}) {
+  return parseSource(root, candidate.candidate_id, candidate.source?.source_ref, expand, sourceBudget(bytes), true);
 }
 
 export function previewCandidateConfirmation(root, candidateIds) {

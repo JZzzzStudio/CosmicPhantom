@@ -29,9 +29,9 @@ current-state.json ← 接力状态（revision 防覆盖）
 | `events.db` | ❌ 不直接改写 | 适配器 / `log_turn` / 审计事件追加 |
 | `daily/` | ✅ 可重放重建 | `events.js project` |
 | `distilled/` | ⚠️ 归档可留，精华可重建 | `distill` |
-| `candidates/` | ✅ 可拒绝、保留历史 | 旧提取器 / MCP / 迁移；三域 P1 使用隔离子目录 |
-| `memories/` | ❌ 不由派生层覆盖（状态可变） | 旧版用户确认 / 受控写入；旧默认检索与注入保持兼容 |
-| `domains/<domain>/memories/` | ❌ 不由派生层覆盖（状态可变） | 三域候选经显式授权确认后写入；旧默认检索/注入不读取 |
+| `candidates/` | ✅ 可拒绝、保留历史 | 兼容队列；三域事件提纯显式写入 `candidates/unclassified/` |
+| `memories/` | ❌ 不由派生层覆盖（状态可变） | 旧版用户确认 / 受控写入 |
+| `domains/<domain>/memories/` | ❌ 不由派生层覆盖（状态可变） | 三域候选经显式授权确认后写入；默认检索和注入只读取常驻组合 |
 | `data/memory-audit/` | ❌ 不可当作缓存丢弃；仅保留最小审计字段 | 三域候选确认/拒绝；不保存正文 |
 | `memory-index.db` / `vectors.json` / `links.json` / `views/` | ✅ 派生 | `index` / `embed build` / `relink` |
 
@@ -56,8 +56,8 @@ current-state.json ← 接力状态（revision 防覆盖）
 |---|---|---|
 | `events.js` | SQLite 真源、摄取/投影/索引/coverage | 只增不改；`openDb()` 负责迁移（新增列 fail-open） |
 | `memory-retrieval.js` | 分词、BM25/TF、折叠、准入闸、hybrid 融合 | 纯函数优先，便于单测；不得依赖网络 |
-| `memory-cli.js` | 旧版命令及隔离的 `domains` 子命令 | 输出 JSON 到 stdout；旧 `search` / `inject` 不读取三域目录 |
-| `memory-domains.js` | 三域候选生命周期、显式域检索和纠错版本 | 写操作要求 `--user-confirmed --actor`；域检索必须指定单域或显式跨域 |
+| `memory-cli.js` | 兼容命令、默认搜索和三域审阅 | 输出 JSON 到 stdout；默认读取项目域工作区记忆和偏好域全局记忆 |
+| `memory-domains.js` | 三域候选生命周期、显式域检索和纠错版本 | 事件提纯仅创建待审候选；归类、确认和纠错要求 `--user-confirmed --actor` |
 | `embed.js` | onnxruntime + BGE 向量 | 模型/运行时缺失 → `null`，调用方降级 |
 | `link-graph.js` | `superseded_by` / `ref` 图 | 只读查询 + 重建，不发明关系 |
 | `resources/mcp-server/index.js` | 12 个 MCP 工具 | 所有写操作转发 CLI，不重复实现校验 |

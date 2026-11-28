@@ -19,7 +19,7 @@
  *   quota                         注入/记忆各预算点占用一键聚合（身份卡/胶囊双通道/recall/AGENTS 注入/CONTEXT 新鲜度）
  *   expand --memory <条目id|路径> | --session <会话> | --evt <cp-evt锚点> [--bytes N] [--tool-calls]
  *                                 渐进展开（2026-08-31）：L1 命中 → L2 会话上下文 → L3 逐字事件流（核心转发 events.js，只读）
- *   candidate distill-events [--apply] [--scope S] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--limit N] [--after-id N]
+ *   candidate distill-events [--three-domains] [--apply] [--scope S] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--limit N] [--after-id N]
  *                                 从 events.db 提取明确记忆指令为候选；默认 dry-run，超过 limit 时用 nextAfterId 继续；--apply 仍不确认候选
  *
  * 纪律: 所有写路径过 validate；输出 JSON 到 stdout，日志到 stderr；零第三方依赖
@@ -282,7 +282,7 @@ async function searchOnce(q, top, options = {}) {
   };
   let result = null;
   // abstain 只控制最终是否弃权，不切换检索引擎；同一查询必须先走同一条 hybrid/BM25 链。
-  if (get("--bm25-only") === undefined) {
+  if (!args.includes("--bm25-only")) {
     try { result = await retrieveMemoriesHybrid(q, opts); } catch {}
   }
   if (!result) result = retrieveMemories(q, opts);
@@ -299,7 +299,7 @@ async function cmdSearch(q, top = 5, options = {}) {
     evidence = { rounds: 2, ...assessEvidence(result2), expandedTo: top2 };
   }
   evidence.lowEvidence = !evidence.enough;
-  out({ count: result.results.length, total: result.total, folded: result.folded, ...(options.abstain ? { verdict: result.verdict || "answerable" } : {}), evidence, ...(result.hybrid ? { hybrid: true } : {}), ...(Number.isFinite(result.maxSim) ? { maxSim: result.maxSim } : {}), ...(result.lowConfidence ? { lowConfidence: true } : {}), ...(result.semanticLowConfidence ? { semanticLowConfidence: true } : {}), ...(result.domain_mode ? { domain_mode: result.domain_mode } : {}), ...(result.cross_domain ? { cross_domain: true } : {}), ...(result.domain ? { domain: result.domain } : {}), ...(result.domain_fallback ? { domain_fallback: result.domain_fallback } : {}), results: result.results.map(({ raw, meta, created, baseScore, ...item }) => ({ ...item, lane: meta?.lane || "legacy", ...(meta?.lane === "domain" ? { domain: meta.domain, domains: meta.domains, entity_id: meta.entity_id, scope: meta.scope, state: meta.state } : {}) })) });
+  out({ count: result.results.length, total: result.total, folded: result.folded, ...(options.abstain ? { verdict: result.verdict || "answerable" } : {}), evidence, ...(result.hybrid ? { hybrid: true } : {}), ...(Number.isFinite(result.maxSim) ? { maxSim: result.maxSim } : {}), ...(result.lowConfidence ? { lowConfidence: true } : {}), ...(result.semanticLowConfidence ? { semanticLowConfidence: true } : {}), ...(result.domain_mode ? { domain_mode: result.domain_mode } : {}), ...(result.cross_domain ? { cross_domain: true } : {}), ...(result.domain ? { domain: result.domain } : {}), ...(result.domain_fallback ? { domain_fallback: result.domain_fallback } : {}), results: result.results.map(({ raw, meta, created, baseScore, ...item }) => ({ ...item, lane: meta?.lane || "legacy", ...(meta?.lane === "domain" ? { domain: meta.domain, domains: meta.domains, entity_id: meta.entity_id, scope: meta.scope, state: meta.state, candidate_id: meta.candidate_id, original_source_ref: meta.original_event_ref } : {}) })) });
 }
 
 function addActiveMemoryUnlocked(content, opts = {}) {
@@ -444,6 +444,7 @@ function cmdCandidate(args) {
   if (sub === "distill-events") {
     const childArgs = ["--experimental-sqlite", join(ENGINE_ROOT, "candidate-distill.js"), "--root", ROOT];
     if (args.includes("--apply")) childArgs.push("--apply");
+    if (args.includes("--three-domains")) childArgs.push("--three-domains");
     for (const flag of ["--scope", "--since", "--until", "--limit", "--after-id"]) {
       const value = candidateArg(args, flag);
       if (value !== undefined) childArgs.push(flag, value);
@@ -2263,7 +2264,7 @@ function cmdCompatibility(args = []) {
   catch (error) { return out({ ok: false, error: String(error.message || error), code: "LEGACY_COMPAT_REPORT_FAILED" }); }
 }
 
-const DOMAIN_VALUE_FLAGS = new Set(["--root", "--scope", "--source-ref", "--source-kind", "--review-status", "--id", "--domain", "--domains", "--actor", "--reason", "--query", "--content"]);
+const DOMAIN_VALUE_FLAGS = new Set(["--root", "--bytes", "--scope", "--source-ref", "--source-kind", "--review-status", "--id", "--domain", "--domains", "--actor", "--reason", "--query", "--content"]);
 function domainsPositionals(args) {
   const values = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -2302,9 +2303,16 @@ function cmdDomains(args = []) {
       result = memoryDomains.createCandidate(ROOT, { content: candidateContent, scope: candidateArg(args, "--scope"), source_ref: candidateArg(args, "--source-ref"), source_kind: candidateArg(args, "--source-kind"), ...options });
     } else if (resource === "candidate" && action === "list") {
       result = { ok: true, candidates: memoryDomains.listCandidates(ROOT, { review_status: candidateArg(args, "--review-status") }) };
-    } else if (resource === "candidate" && action === "show") {
+    } else if (resource === "memory" && action === "show") {
+      result = memoryDomains.showMemoryVersion(ROOT, candidateArg(args, "--id"));
+    } else if (resource === "candidate" && ["show", "source"].includes(action)) {
       const candidateId = candidateArg(args, "--id") || domainsPositionals(tail)[0];
-      result = { ok: true, candidate: memoryDomains.getCandidate(ROOT, candidateId) };
+      const candidate = memoryDomains.getCandidate(ROOT, candidateId);
+      if (action === "show") result = { ok: true, candidate };
+      else {
+        if (!candidateReview) return out({ ok: false, error: "候选审阅模块不可用", code: "CANDIDATE_REVIEW_MODULE_MISSING" });
+        result = candidateReview.domainCandidateSource(ROOT, candidate, { expand: args.includes("--expand"), bytes: candidateArg(args, "--bytes") });
+      }
     } else if (resource === "candidate" && action === "classify") {
       result = memoryDomains.classifyCandidate(ROOT, { candidate_id: candidateArg(args, "--id"), primary_domain: candidateArg(args, "--domain"), domains: candidateArg(args, "--domains")?.split(",").map(value => value.trim()).filter(Boolean), ...options });
     } else if (resource === "candidate" && action === "edit") {
@@ -2321,7 +2329,7 @@ function cmdDomains(args = []) {
       const values = domainsPositionals(args.slice(1));
       result = memoryDomains.correctMemory(ROOT, { memory_id: candidateArg(args, "--id") || values[0], content: candidateArg(args, "--content") || values[1], ...options });
     } else {
-      return out({ ok: false, error: "用法: domains status|search|candidate create|list|show|classify|edit|defer|resume|reject|confirm|correct" , code: "INVALID_COMMAND" });
+      return out({ ok: false, error: "用法: domains status | search | candidate create|list|show|source|classify|edit|defer|resume|reject|confirm | memory show | correct" , code: "INVALID_COMMAND" });
     }
     return out(result);
   } catch (error) {
@@ -2483,7 +2491,8 @@ function cmdFeedback(subArgs) {
 const args = process.argv.slice(2);
 const cmd = args[0];
 const candidateDistillDryRun = cmd === "candidate" && args[1] === "distill-events" && !args.includes("--apply");
-const domainsReadOnly = cmd === "domains" && (args[1] === "status" || args[1] === "search" || (args[1] === "candidate" && ["list", "show"].includes(args[2])));
+const domainsReadOnly = cmd === "domains" && (["status", "search"].includes(args[1]) ||
+  (args[1] === "candidate" && ["list", "show", "source"].includes(args[2])) || (args[1] === "memory" && args[2] === "show"));
 const feedbackReadOnly = cmd === "feedback" && ["stats", "list", "rebuild"].includes(args[1]);
 // T00 根隔离护树：引擎态下写命令默认拒绝；显式 domains 查询保持只读。
 if (WRITE_CMDS.has(cmd) && MODE !== "instance" && !candidateDistillDryRun && !domainsReadOnly && !feedbackReadOnly && !process.argv.includes("--allow-engine-write")) {

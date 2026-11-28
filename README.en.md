@@ -20,7 +20,7 @@ CP is a local-first engine for a single user. It is not a hosted multi-tenant se
 
 ## Current status
 
-CP is under active development. The generic plugin P0 and isolated three-domain API/CLI have implementation and tests, but the three-domain product specifications remain drafts. Three-domain migration and changes to legacy default search or injection are not enabled. A passing test suite is not evidence of complete production readiness; consult the limitations below and in the linked documents.
+CP is under active development. The generic plugin and the three-domain memory lifecycle have implementation and tests. Default retrieval includes workspace project memories and global preferences. Existing memory data can be migrated through explicit commands.
 
 ## Quick start
 
@@ -33,7 +33,7 @@ npm install
 node --experimental-sqlite memory-cli.js verify --root .
 ```
 
-This checks the engine checkout. It does not import personal conversations or memory data. To connect an instance or an agent environment, follow [the configuration guide](docs/AGENT-CONFIG.md).
+This checks the engine checkout. Run `npm run demo:memory` for an offline walkthrough of reviewing, retrieving, and correcting one preference in a temporary instance. See the [walkthrough](docs/FIRST-MEMORY.md) for individual commands or the [configuration guide](docs/AGENT-CONFIG.md) to connect an existing instance.
 
 Local vector retrieval is optional. Without its model or runtime, CP should report and use its lexical fallback. See [the plugin package guide](docs/PLUGIN-PACKAGE.md) before packaging the generic plugin.
 
@@ -43,7 +43,7 @@ Local vector retrieval is optional. Without its model or runtime, CP should repo
 source input -> event ledger -> review candidate -> user approval -> active memory -> bounded retrieval
 ```
 
-Unreviewed candidates are not part of the legacy default search or injection path. The isolated three-domain API requires an explicit domain (or an explicit cross-domain request); it does not change the legacy default path.
+A candidate stays outside default search and injection until approval. Use an explicit domain or cross-domain query to retrieve knowledge or other domain and scope combinations.
 
 ## Documentation
 

@@ -114,7 +114,7 @@ CP separates three purposes that otherwise become an undifferentiated memory pil
 
 Each memory has one entity ID, one primary domain, one body, and one lifecycle state. It may list additional applicable domains, but CP never creates duplicate bodies or shortcut copies for them. A candidate whose primary domain has not been chosen stays in `candidates/unclassified/` and cannot enter domain retrieval.
 
-Default retrieval chooses the smallest relevant domain. Cross-domain retrieval requires an explicit request and labels every result with domain, scope, state, and a short provenance pointer. Conflicts remain visible side by side; CP does not invent a merged fact.
+Default retrieval includes workspace project memories and global preferences. Knowledge and other domain and scope combinations require explicit retrieval. Cross-domain queries label domain, scope, and state. Conflicts remain visible side by side. Results with a supported original-event anchor include a short provenance pointer.
 
 ## 6. Review and authorization
 
@@ -200,6 +200,6 @@ These are product acceptance criteria. They are not a claim that every host adap
 
 ## 11. Public implementation status
 
-The repository currently contains the event ledger, candidate approval flow, retrieval and correction mechanisms, an isolated three-domain API/CLI, and a generic plugin P0. The legacy default search/injection path remains unchanged while the domain contract is isolated. Existing instance data is not implicitly migrated.
+The repository contains the event ledger, candidate approval and correction flows, three-domain retrieval, and a generic plugin package. The [offline walkthrough](FIRST-MEMORY.md) exercises a normalized event, an inactive three-domain candidate, approval, default search, source lookup, and correction from a clean instance. Existing instance data is migrated only through explicit commands.
 
 The remaining work is integration hardening and evidence gathering around the contract above, not a change to the product identity. Host-specific adapters, distribution environments, and historical migration belong in separate follow-up work and must not redefine CP.

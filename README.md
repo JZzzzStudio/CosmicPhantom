@@ -55,7 +55,9 @@ npm install
 node --experimental-sqlite memory-cli.js verify --root .
 ```
 
-这是代码仓的自检，不会自动带入个人会话数据。要使用已有实例，应按部署环境配置数据根和来源，再执行：
+这是代码仓的自检。想从空实例体验「确认一条偏好，下次找回来，纠正后只用新版」，运行 `npm run demo:memory`。演示只用合成数据和离线关键词检索，结束后清理临时实例。逐步命令见[首条记忆演示](docs/FIRST-MEMORY.md)。
+
+要使用已有实例，应按部署环境配置数据根和来源，再执行：
 
 ```bash
 node --experimental-sqlite memory-cli.js verify --root <CP_ROOT>
@@ -109,7 +111,7 @@ node embed.js build --root <CP_ROOT>
 node --experimental-sqlite memory-cli.js add "明确要长期保留的内容" --scope workspace --root <CP_ROOT>
 ```
 
-三域 P1 目前作为隔离的新 API/CLI 运行：只写 `candidates/unclassified/`、`domains/` 和 `data/memory-audit/`。未归类候选不参与检索；新检索必须明确指定域或显式跨域。旧版 `search`、`inject` 和根级候选命令保持原行为；三域活跃记忆暂不进入默认检索/注入。创建、归类、确认、编辑、暂缓、恢复、拒绝和纠错都要求 `--user-confirmed --actor <id>`。三域规格仍为 draft，真实旧数据迁移未实现。
+三域候选先保存在 `candidates/unclassified/`，明确归类并确认后才进入活跃记忆。标准事件可通过 `candidate distill-events --three-domains` 提取待审候选，手动创建、归类、确认、编辑、暂缓、恢复、拒绝和纠错都要求 `--user-confirmed --actor <id>`。默认 `search` 和 `inject` 读取项目域的工作区记忆及偏好域的全局记忆；知识域和其他域、作用域组合需通过显式检索访问。旧版数据保留兼容入口，迁移须显式执行。
 
 ## 🔎 检索和证据
 
@@ -177,7 +179,8 @@ node --experimental-sqlite memory-cli.js candidate list --root <CP_ROOT>
 node --experimental-sqlite memory-cli.js candidate confirm <candidate-id> --root <CP_ROOT>
 node --experimental-sqlite memory-cli.js compatibility report --root <CP_ROOT>  # 只读检查旧根级记忆/候选的三域兼容状态
 
-# 隔离三域 P1（不接旧默认 search/inject）
+# 三域候选、确认和显式检索
+node --experimental-sqlite memory-cli.js candidate distill-events --three-domains --apply --root <CP_ROOT>
 node --experimental-sqlite memory-cli.js domains candidate create --content "待审候选" --source-ref "manual:example" --user-confirmed --actor user --root <CP_ROOT>
 node --experimental-sqlite memory-cli.js domains candidate list --root <CP_ROOT>
 node --experimental-sqlite memory-cli.js domains candidate classify --id <candidate-id> --domain project --user-confirmed --actor user --root <CP_ROOT>

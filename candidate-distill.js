@@ -10,6 +10,7 @@ import { join, basename } from "node:path";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { makeCandidate, readCandidate, saveCandidate, withCandidateLock, candidatePath } from "./candidates.js";
+import { distillEventCandidate, hasDomainCandidate } from "./memory-domains.js";
 
 const DEFAULT_LIMIT = 5000;
 const MAX_CONTENT_BYTES = 4000;
@@ -75,7 +76,7 @@ function readEvents(root, options) {
 
   let db;
   try {
-    db = new DatabaseSync(dbFile);
+    db = new DatabaseSync(dbFile, { readOnly: true });
     db.exec("PRAGMA busy_timeout = 5000;");
     const columns = eventTableColumns(db);
     const required = ["id", "instance", "mid", "role", "content", "ts"];
@@ -84,7 +85,11 @@ function readEvents(root, options) {
 
     const optional = (name, fallback) => columns.has(name) ? `e.${name}` : `${fallback} AS ${name}`;
     const tombstones = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='event_tombstones'").all().length > 0;
-    const where = ["e.role = 'user'"];
+    const where = ["e.role = 'user'", `NOT EXISTS (
+      SELECT 1 FROM events r WHERE r.instance = 'redact' AND (
+        r.mid = 'redact:' || e.instance || ':' || e.mid
+        OR (instr(COALESCE(r.content, ''), 'target=') = 0 AND r.mid = 'redact:' || e.mid)
+      ))`];
     const params = [];
     if (tombstones) where.push("NOT EXISTS (SELECT 1 FROM event_tombstones t WHERE t.instance=e.instance AND t.mid=CAST(e.mid AS TEXT) AND t.action='purge')");
     if (options.scope) { where.push("COALESCE(e.scope, 'workspace') = ?"); params.push(options.scope); }
@@ -154,6 +159,24 @@ export function distillEvents(root, input = {}) {
       confidence: 1,
       action: "would_create",
     };
+    if (options.threeDomains) {
+      const distill = () => existsSync(candidatePath(root, id))
+        ? { action: "conflict", reason: "相同来源已在旧版候选队列；请审阅现有候选" }
+        : distillEventCandidate(root, detail, options.apply);
+      try {
+        Object.assign(detail, options.apply ? withCandidateLock(root, id, distill) : distill());
+      } catch (error) {
+        detail.action = "failed";
+        detail.reason = String(error.message || error);
+        if (error.code) detail.code = error.code;
+      }
+      details.push(detail);
+      continue;
+    }
+    if (hasDomainCandidate(root, id)) {
+      details.push({ ...detail, action: "already_exists" });
+      continue;
+    }
     const existing = readCandidate(root, id);
     if (existing) {
       detail.action = existing.source_ref === detail.source_ref && existing.content === parsed.content
@@ -171,6 +194,10 @@ export function distillEvents(root, input = {}) {
       try {
         let result = null;
         withCandidateLock(root, id, () => {
+          if (hasDomainCandidate(root, id)) {
+            result = { action: "already_exists" };
+            return;
+          }
           const raced = readCandidate(root, id);
           if (raced) {
             result = raced.source_ref === detail.source_ref && raced.content === parsed.content
@@ -202,7 +229,7 @@ export function distillEvents(root, input = {}) {
 
   const count = (action) => details.filter((item) => item.action === action).length;
   return {
-    ok: !details.some((item) => item.action === "failed"),
+    ok: count("failed") === 0 && (!options.threeDomains || count("conflict") === 0),
     dryRun: !options.apply,
     source: "events.db",
     scanned: scan.rows.length,
@@ -216,8 +243,10 @@ export function distillEvents(root, input = {}) {
     ...(scan.truncated && scan.rows.length ? { nextAfterId: scan.rows.at(-1).id } : {}),
     details,
     note: options.apply
-      ? "只生成候选；仍需 candidate confirm 才能进入活跃记忆"
-      : "dry-run 未写入 candidates/；确认后加 --apply",
+      ? options.threeDomains
+        ? "只生成未归类候选；明确归类和确认后才会激活"
+        : "只生成候选；仍需 candidate confirm 才能进入活跃记忆"
+      : "dry-run 未写入候选；加 --apply 才会写入",
   };
 }
 
@@ -230,6 +259,7 @@ function main() {
   const args = process.argv.slice(2);
   const root = get(args, "--root");
   const result = distillEvents(root || process.cwd(), {
+    threeDomains: args.includes("--three-domains"),
     apply: args.includes("--apply"),
     scope: get(args, "--scope"),
     since: get(args, "--since"),

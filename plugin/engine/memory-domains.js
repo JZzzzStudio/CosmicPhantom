@@ -16,7 +16,7 @@ const README = {
     knowledge: "# 知识记忆\n\n## P0 首次必读\n保存用户确认的事实、概念和方法；不把原始资料、未经确认的摘录或引用本身当作活跃知识卡。domain 与 global/workspace scope 正交。\n\n## P1 日常使用\n新内容先进入候选，由用户归类和确认；正文只在 primary domain 保存一份。\n\n## P2 查阅排障\n用 `memory-cli.js domains search --domain knowledge` 显式检索；默认 search/inject 常驻两域＝project(workspace)＋preference(global)；非常驻组合需显式 --domain/--cross-domain（2026-11-28）。\n",
   },
   memories: "# 活跃记忆\n\n## P0 首次必读\n只保存经过用户确认的记忆实体；每个实体在本目录只有一个文件。\n\n## P1 日常使用\n当前版本参与三域显式检索；纠错将旧版本标记为 superseded 并追加新版本。\n\n## P2 查阅排障\nsource_ref 是短来源指针，不在记忆文件中复制原始事件正文。\n",
-  domainRoot: "# 三域记忆\n\n## P0 首次必读\n保存三域产品记忆；原始事件仍以实例根 events.db 为唯一真源，旧 memories/ 和根级 candidates/ 不由本模块修改。\n\n## P1 日常使用\n候选须用户确认后才激活；默认旧 search/inject 不读取 domains/。检索要指定单域或显式跨域。\n\n## P2 查阅排障\n查看各域 README 和 `memory-cli.js domains status`；真实旧数据迁移仍关闭。\n",
+  domainRoot: "# 三域记忆\n\n## P0 首次必读\n保存三域产品记忆；原始事件仍以实例根 events.db 为唯一真源，旧 memories/ 和根级 candidates/ 不由本模块修改。\n\n## P1 日常使用\n候选须用户确认后才激活。默认 search/inject 读取项目域工作区记忆及偏好域全局记忆，其余组合须显式检索。\n\n## P2 查阅排障\n查看各域 README 和 `memory-cli.js domains status`；旧数据迁移须显式执行。\n",
   auditRoot: "# 三域记忆审计\n\n## P0 首次必读\n此处只保存候选拒绝/确认所需的最小审计字段，不保存拒绝正文；events.db 才是原始事件真源。\n\n## P1 日常使用\n审计记录按候选 ID 保存，内容以 SHA-256 和短来源指针关联。\n\n## P2 查阅排障\n审计记录不是活跃记忆，不参与检索或注入。\n",
   auditCandidates: "# 候选审计\n\n## P0 首次必读\n保存确认或拒绝后的最小生命周期审计，不保存正文。\n\n## P1 日常使用\n记录包含状态、域、scope、来源指针、内容哈希和操作者/时间。\n\n## P2 查阅排障\n该目录不参与检索；原始证据仍由 events.db 管理。\n",
 };
@@ -129,6 +129,12 @@ function candidateFiles(root) {
   return [join(base, "candidates", "unclassified"), ...MEMORY_DOMAINS.map(value => join(base, "domains", value, "candidates"))].flatMap(jsonFiles);
 }
 function candidateRecords(root) { return [...candidateFiles(root), ...jsonFiles(join(baseOf(root), "data", "memory-audit", "candidates"))]; }
+
+function candidateIdPaths(root, candidateId) {
+  return [candidatePath(root, { candidate_id: candidateId }),
+    ...MEMORY_DOMAINS.map(value => candidatePath(root, { candidate_id: candidateId, primary_domain: value })),
+    auditCandidatePath(root, candidateId)];
+}
 function locateCandidate(root, candidateId) {
   const candidateIdValue = id(candidateId, "candidate_id");
   const matches = candidateRecords(root).filter(path => readJson(path).candidate_id === candidateIdValue);
@@ -187,6 +193,18 @@ export function ensureProductLayout(root) {
   return { ok: true, root: base };
 }
 
+function writePendingCandidate(base, { candidateId, textContent, itemScope, source, actor }) {
+  const at = now();
+  const candidate = {
+    schema_version: 1, candidate_id: candidateId, state: "candidate", review_status: "pending",
+    content: textContent, content_sha256: sha256(textContent), primary_domain: null, domains: [], scope: itemScope,
+    source, created_at: at, updated_at: at, audit: [{ event: "created", at, actor }],
+  };
+  const path = candidatePath(base, candidate);
+  atomicWrite(path, candidate);
+  return { ok: true, idempotent: false, candidate, path };
+}
+
 export function createCandidate(root, input = {}) {
   const actor = authorized(input, "候选创建");
   const textContent = content(input.content);
@@ -196,15 +214,38 @@ export function createCandidate(root, input = {}) {
     ensureProductLayout(base);
     const candidateId = input.candidate_id === undefined ? `cand-${randomUUID()}` : id(input.candidate_id, "candidate_id");
     if (candidateRecords(base).some(path => readJson(path).candidate_id === candidateId)) fail(`candidate_id 已存在: ${candidateId}`, "CANDIDATE_EXISTS_CONFLICT");
-    const at = now();
-    const candidate = {
-      schema_version: 1, candidate_id: candidateId, state: "candidate", review_status: "pending",
-      content: textContent, content_sha256: sha256(textContent), primary_domain: null, domains: [], scope: itemScope,
-      source, created_at: at, updated_at: at, audit: [{ event: "created", at, actor }],
-    };
-    const path = candidatePath(base, candidate);
-    atomicWrite(path, candidate);
-    return { ok: true, idempotent: false, candidate, path };
+    return writePendingCandidate(base, { candidateId, textContent, itemScope, source, actor });
+  });
+}
+
+export function hasDomainCandidate(root, candidateId) {
+  return candidateIdPaths(root, id(candidateId, "candidate_id")).some(path => existsSync(path));
+}
+
+// Event extraction can create an inactive proposal. Classification and confirmation
+// still use their own explicit user authorization gates.
+export function distillEventCandidate(root, input, apply) {
+  const candidateId = id(input.candidate_id, "candidate_id");
+  const textContent = content(input.content);
+  const itemScope = scope(input.scope);
+  const source = safeSource({ source_ref: input.source_ref, source_kind: "user_said" });
+  if (!/^events\.db:cp-evt-v2:[a-f0-9]{32}$/.test(source.source_ref)) fail("来源必须是原始事件锚点", "SOURCE_INVALID");
+  const check = base => {
+    const matches = candidateIdPaths(base, candidateId).filter(path => existsSync(path));
+    if (matches.length === 0) return null;
+    if (matches.length === 1) {
+      const existing = readJson(matches[0]);
+      if (existing.candidate_id === candidateId && existing.source?.source_ref === source.source_ref) return { action: "already_exists" };
+    }
+    return { action: "conflict", reason: "相同候选 ID 已占用；保留现有记录" };
+  };
+  if (!apply) return check(baseOf(root)) || { action: "would_create" };
+  return withWriteLock(root, base => {
+    const existing = check(base);
+    if (existing) return existing;
+    ensureProductLayout(base);
+    writePendingCandidate(base, { candidateId, textContent, itemScope, source, actor: "event-distill" });
+    return { action: "created" };
   });
 }
 
@@ -344,6 +385,22 @@ export function confirmCandidate(root, options = {}) {
 }
 
 function currentVersion(entity) { return entity.versions.find(version => version.memory_id === entity.current_memory_id) || null; }
+
+function originalEventRef(entity) {
+  const ref = entity.source?.source_ref;
+  return /^events\.db:cp-evt-v2:[a-f0-9]{32}$/.test(ref) ? ref : null;
+}
+
+export function showMemoryVersion(root, memoryId) {
+  const { entity } = locateEntity(root, memoryId);
+  const version = memoryId === entity.entity_id ? currentVersion(entity) : entity.versions.find(item => item.memory_id === memoryId);
+  if (!version) fail("找不到指定记忆版本", "MEMORY_NOT_FOUND");
+  return {
+    ok: true, entity_id: entity.entity_id, primary_domain: entity.primary_domain, scope: entity.scope,
+    current_memory_id: entity.current_memory_id, candidate_id: entity.candidate_id,
+    original_source_ref: originalEventRef(entity), memory: version,
+  };
+}
 function normalizeQuery(value) { return String(value || "").trim().toLocaleLowerCase(); }
 function matches(query, body) {
   if (!query) return true;
@@ -383,22 +440,28 @@ export function residentDomainDocs(root, options = {}) {
   const lanes = requested || crossDomain
     ? [{ domain: requested, scope: scope(options.scope === undefined ? "workspace" : options.scope), primaryOnly: false }]
     : [{ domain: "project", scope: "workspace", primaryOnly: true }, { domain: "preference", scope: "global", primaryOnly: true }];
+  const docs = activeDomainDocs(root, entity => lanes.some(lane =>
+    entity.scope === lane.scope && (lane.domain === null ||
+      (lane.primaryOnly ? entity.primary_domain === lane.domain : entity.domains.includes(lane.domain)))));
+  return { docs, mode: crossDomain ? "cross" : requested ? "explicit" : "resident", domain: requested, crossDomain };
+}
+
+export function activeDomainDocs(root, accepts = () => true) {
   const docs = [];
   for (const filePath of entityFiles(root)) {
     const entity = readJson(filePath), version = currentVersion(entity);
-    if (!version || version.state !== "active") continue;
-    const hit = lanes.some(lane => entity.scope === lane.scope && (lane.domain ? (lane.primaryOnly ? entity.primary_domain === lane.domain : entity.domains.includes(lane.domain)) : true));
-    if (!hit) continue;
+    if (!version || version.state !== "active" || !accepts(entity)) continue;
     const title = String(version.content.split("\n")[0] || "").trim().slice(0, 60) || entity.entity_id;
     const meta = {
       id: version.memory_id, created: version.created_at, status: "🟢当前", scope: entity.scope, title,
       lane: "domain", domain: entity.primary_domain, domains: [...entity.domains],
-      entity_id: entity.entity_id, state: version.state, source: entity.source,
+      entity_id: entity.entity_id, state: version.state, source: entity.source, candidate_id: entity.candidate_id,
+      original_event_ref: originalEventRef(entity),
     };
     const raw = `---\nid: ${meta.id}\ncreated: ${meta.created}\nstatus: ${meta.status}\nscope: ${meta.scope}\ntitle: ${title}\ndomain: ${meta.domain}\nlane: domain\n---\n\n${version.content}`;
     docs.push({ path: `${filePath}#${version.memory_id}`, raw, body: version.content, meta });
   }
-  return { docs, mode: crossDomain ? "cross" : requested ? "explicit" : "resident", domain: requested, crossDomain };
+  return docs;
 }
 
 export function correctMemory(root, options = {}) {
