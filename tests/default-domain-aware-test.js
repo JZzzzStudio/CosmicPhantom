@@ -40,13 +40,19 @@ function check(name, condition, detail = "") {
   else console.log("[PASS] " + name);
 }
 const AUTH = ["--user-confirmed", "--actor", "user"];
+function previewHash(args) {
+  const { status, out } = run(args);
+  if (status !== 0 || !out?.ok || !out.preview_hash) throw new Error("preview failed: " + JSON.stringify(out));
+  return out.preview_hash;
+}
 function makeCard(content, domain, scope) {
   const created = run(["domains", "candidate", "create", "--content", content, "--scope", scope, "--source-ref", "manual:dda:" + domain + ":" + scope, ...AUTH]);
   const id = created.out?.candidate?.candidate_id;
   if (!id) throw new Error("create failed: " + JSON.stringify(created.out));
   const classified = run(["domains", "candidate", "classify", "--id", id, "--domain", domain, ...AUTH]);
   if (!classified.out?.ok) throw new Error("classify failed: " + JSON.stringify(classified.out));
-  const confirmed = run(["domains", "candidate", "confirm", "--id", id, ...AUTH]);
+  const hash = previewHash(["domains", "candidate", "preview", "--id", id]);
+  const confirmed = run(["domains", "candidate", "confirm", "--id", id, "--preview-hash", hash, ...AUTH]);
   if (!confirmed.out?.ok) throw new Error("confirm failed: " + JSON.stringify(confirmed.out));
   return confirmed.out;
 }
@@ -82,7 +88,9 @@ const xg = run(["search", "DPROJ_GLOBAL_MARKER", "--cross-domain", "--scope", "g
 check("R4 cross-domain honors explicit scope", xg.stdout.includes("DPROJ_GLOBAL_MARKER"), xg.stdout);
 
 // R5 准入：superseded/unclassified/rejected 不进默认与跨域。
-const corrected = run(["domains", "correct", "--id", proj.memory.memory_id, "--content", "DPROJ_WS_V2_MARKER corrected decision", ...AUTH]);
+const correct = ["domains", "correct", "--id", proj.memory.memory_id, "--content", "DPROJ_WS_V2_MARKER corrected decision"];
+const correctionHash = previewHash([...correct, "--preview"]);
+const corrected = run([...correct, "--preview-hash", correctionHash, ...AUTH]);
 check("R5 correction succeeds", corrected.out?.ok === true, JSON.stringify(corrected.out));
 const oldV = run(["search", "DPROJ_WS_MARKER"]);
 check("R5 superseded version leaves default search", !oldV.stdout.includes("DPROJ_WS_MARKER"), oldV.stdout);

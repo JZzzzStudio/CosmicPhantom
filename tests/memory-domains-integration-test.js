@@ -52,6 +52,11 @@ function check(name, condition, detail = "") {
   else console.log(`[PASS] ${name}`);
 }
 function code(result) { return result.out?.code || result.out?.error?.code || ""; }
+function previewHash(args) {
+  const { status, out } = run(args);
+  if (status !== 0 || !out?.ok || !out.preview_hash) throw new Error("preview failed: " + JSON.stringify(out));
+  return out.preview_hash;
+}
 
 const status = run(["domains", "status"]);
 check("read-only status accepts --root and does not initialize domain directories", status.status === 0 && status.out?.ok === true && status.out?.counts?.entities === 0 && !fs.existsSync(path.join(ROOT, "domains")) && !fs.existsSync(path.join(ROOT, "data")), JSON.stringify(status.out));
@@ -83,7 +88,8 @@ const deferred = run(["domains", "candidate", "defer", "--id", candidateId, "--u
 check("authorized defer changes review status only", deferred.out?.ok === true && deferred.out?.candidate?.review_status === "deferred" && deferred.out?.candidate?.state === "candidate", JSON.stringify(deferred.out));
 const resumed = run(["domains", "candidate", "resume", "--id", candidateId, "--user-confirmed", "--actor", "user"]);
 check("authorized resume returns candidate to pending", resumed.out?.ok === true && resumed.out?.candidate?.review_status === "pending", JSON.stringify(resumed.out));
-const confirmed = run(["domains", "candidate", "confirm", "--id", candidateId, "--user-confirmed", "--actor", "user"]);
+const confirmHash = previewHash(["domains", "candidate", "preview", "--id", candidateId]);
+const confirmed = run(["domains", "candidate", "confirm", "--id", candidateId, "--preview-hash", confirmHash, "--user-confirmed", "--actor", "user"]);
 const memoryId = confirmed.out?.memory?.memory_id;
 check("authorized confirmation creates one active domain entity", confirmed.out?.ok === true && confirmed.out?.memory?.state === "active" && Boolean(memoryId), JSON.stringify(confirmed.out));
 const confirmedAuditPath = path.join(ROOT, "data", "memory-audit", "candidates", `${candidateId}.json`);
@@ -100,9 +106,13 @@ check("new search refuses implicit cross-domain mode", code(missingMode) === "DO
 const crossSearch = run(["domains", "search", "--query", markerNew, "--cross-domain"]);
 check("explicit cross-domain search is labeled", crossSearch.out?.cross_domain === true && crossSearch.out?.results?.[0]?.primary_domain === "project" && crossSearch.out.results[0].scope === "workspace", JSON.stringify(crossSearch.out));
 
-const unauthCorrect = run(["domains", "correct", "--id", memoryId, "--content", "D3_CORRECTED_UNAUTHORIZED"]);
+const unauthCorrectArgs = ["domains", "correct", "--id", memoryId, "--content", "D3_CORRECTED_UNAUTHORIZED"];
+const unauthCorrectHash = previewHash([...unauthCorrectArgs, "--preview"]);
+const unauthCorrect = run([...unauthCorrectArgs, "--preview-hash", unauthCorrectHash]);
 check("correction requires explicit authorization", code(unauthCorrect) === "USER_AUTHORIZATION_REQUIRED", JSON.stringify(unauthCorrect.out));
-const corrected = run(["domains", "correct", "--id", memoryId, "--content", "D3_CORRECTED_AUTHORIZED", "--user-confirmed", "--actor", "user"]);
+const correctArgs = ["domains", "correct", "--id", memoryId, "--content", "D3_CORRECTED_AUTHORIZED"];
+const correctionHash = previewHash([...correctArgs, "--preview"]);
+const corrected = run([...correctArgs, "--preview-hash", correctionHash, "--user-confirmed", "--actor", "user"]);
 check("authorized correction verifies old stop and new retrieval", corrected.out?.ok === true && corrected.out?.verification?.old_version_stopped === true && corrected.out?.verification?.new_version_retrievable === true, JSON.stringify(corrected.out));
 
 const oldSearch = run(["search", "D3_CORRECTED_AUTHORIZED"]);

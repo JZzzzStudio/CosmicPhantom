@@ -22,24 +22,27 @@ for (const f of fs.readdirSync(REAL)) if (/\.(js|cjs|mjs)$/.test(f)) { try { fs.
 for (const d of ['lib', 'core']) { try { fs.cpSync(path.join(REAL, d), path.join(SB, d), { recursive: true }); } catch {} }
 
 console.log('=== 冲突态与回滚（票 21） ===');
-const a = run(['add', '冲突测试卡甲：这条规则说发布前先跑测试', '--scope', 'workspace', '--type', '规则']);
-const b = run(['add', '冲突测试卡乙：这条规则说发布前先跑构建', '--scope', 'workspace', '--type', '规则']);
-check('前置：两张卡落库', a.added === true && b.added === true, JSON.stringify({ a, b }).slice(0, 160));
-
-const mapFile = path.join(SB, 'memories', '2026-11.md');
+// 用固定月份的旧桶夹具覆盖同桶条目变更。
+const a = '20260810-0001';
+const b = '20260810-0002';
+const card = (id, body) => `---\nid: ${id}\ncreated: 2026-08-10T10:00:00+08:00\nsource: daily/2026-08-10.md\nstatus: 🟢当前\ntype: 规则\ntags: [测试]\nscope: workspace\n---\n${body}\n`;
+const cardA = card(a, '冲突测试卡甲：这条规则说发布前先跑测试');
+const cardB = card(b, '冲突测试卡乙：这条规则说发布前先跑构建');
+const mapFile = path.join(SB, 'memories', '2026-08.md');
+fs.writeFileSync(mapFile, `# 2026-08 记忆桶\n\n§§§\n\n${cardA}\n§§§\n\n${cardB}`, 'utf8');
 const before = sha(mapFile);
-const preview = run(['supersede', a.id, b.id, '--preview']);
+const preview = run(['supersede', a, b, '--preview']);
 const afterPreview = sha(mapFile);
-check('1. 预览不改盘（前后 sha 相同）', preview.preview === true && before === afterPreview, `${before.slice(0, 12)} vs ${afterPreview.slice(0, 12)}`);
+check('1. 预览不改盘（前后 sha 相同）', preview.ok === true && preview.preview === true && preview.oldId === a && preview.newId === b && before === afterPreview, JSON.stringify(preview));
 
-const applied = run(['supersede', a.id, b.id, '--as-conflict']);
-const text = fs.readFileSync(mapFile, 'utf8');
-check('2. 冲突态写入（status ⚠️冲突 + conflicts_with）', applied.conflict === a.id && /status: ⚠️冲突/.test(text) && new RegExp('conflicts_with: ' + b.id).test(text), JSON.stringify(applied).slice(0, 120));
+const [,, expectedSibling] = fs.readFileSync(mapFile, 'utf8').split('§§§').map(s => s.trim());
+const applied = run(['supersede', a, b, '--as-conflict']);
+const [, conflicted, sibling] = fs.readFileSync(mapFile, 'utf8').split('§§§').map(s => s.trim());
+check('2. 仅甲卡写入冲突状态及乙卡 ID', applied.conflict === a && applied.with === b && conflicted.includes(`id: ${a}\n`) && conflicted.includes(`status: ⚠️冲突\nconflicts_with: ${b}\n`) && sibling === expectedSibling, JSON.stringify(applied));
 
-const rolled = run(['supersede', a.id, '--rollback']);
-const afterRollback = fs.readFileSync(mapFile, 'utf8');
-const linesAfter = (afterRollback.match(/^(status|conflicts_with|superseded_by):.*$/gm) || []).join(' ; ');
-check('3. 回滚复原（状态回当前、冲突字段清除）', rolled.rollback === a.id && /status: 🟢当前/.test(afterRollback) && !/conflicts_with:/.test(afterRollback), JSON.stringify(rolled).slice(0, 120) + ' | ' + linesAfter);
+const rolled = run(['supersede', a, '--rollback']);
+const [, restored, siblingAfter] = fs.readFileSync(mapFile, 'utf8').split('§§§').map(s => s.trim());
+check('3. 回滚复原（状态回当前、冲突字段清除）', rolled.rollback === a && restored.replace(/\n{2,}/g, '\n') === cardA.trim() && siblingAfter === expectedSibling, JSON.stringify(rolled) + ' | ' + restored);
 
 fs.rmSync(SB, { recursive: true, force: true });
 console.log('\n' + (fail === 0 ? 'ALL PASS' : 'FAILED') + ': ' + pass + '/' + (pass + fail));

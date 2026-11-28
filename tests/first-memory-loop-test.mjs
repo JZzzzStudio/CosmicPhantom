@@ -81,6 +81,9 @@ try {
   check("归类、确认分开授权，归类本身不生效", () => {
     assert.equal(cli(classify).code, "USER_AUTHORIZATION_REQUIRED");
     assert.equal(cli([...classify, ...userConfirmed]).ok, true);
+    const { preview_hash } = cli(["domains", "candidate", "preview", ...candidateArgs]);
+    assert.match(preview_hash, /^[a-f0-9]{64}$/);
+    confirm.push("--preview-hash", preview_hash);
     assert.equal(cli(confirm).code, "USER_AUTHORIZATION_REQUIRED");
     assert.deepEqual(search().results, []);
   });
@@ -114,8 +117,11 @@ try {
     assert.equal(evidence.session, undefined);
     assert.ok(!JSON.stringify(evidence).includes(adjacent.content));
   });
-  const correct = ["domains", "correct", "--id", v1.memory_id, "--content", newText];
+  const correctArgs = ["domains", "correct", "--id", v1.memory_id, "--content", newText];
+  const { preview_hash: correctionHash } = cli([...correctArgs, "--preview"]);
+  const correct = [...correctArgs, "--preview-hash", correctionHash];
   check("纠错也要求单独授权", () => {
+    assert.match(correctionHash, /^[a-f0-9]{64}$/);
     assert.equal(cli(correct).code, "USER_AUTHORIZATION_REQUIRED");
     assert.equal(search().results[0].id, v1.memory_id);
   });

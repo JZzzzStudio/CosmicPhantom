@@ -6,7 +6,7 @@
  * 而 memories 卡是蒸馏/手动管道，8-13~8-16 决策最密集的四天零张卡——决策检索裸奔。
  *
  * 本脚本为决策卡建立"自动管道"：扫 daily/<date>.md 的「⭐👤 用户（决策）」行，
- * 逐行生成对应记忆卡（正文 = 决策原文逐字保真，frontmatter 按现有卡格式），
+ * 逐行生成待验证卡（正文保留原话，沿用旧卡格式），
  * 按内容键幂等（同决策不重复写卡），写前过 validate.js check（密钥拦截等吸收点不绕行）。
  *
  * 用法:
@@ -19,7 +19,7 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { listMemoryEntries, topicKey, appendEntry, mutateEntryById } from "./memory-retrieval.js";
+import { listMemoryEntries, appendEntry } from "./memory-retrieval.js";
 
 const ENGINE_ROOT = dirname(fileURLToPath(import.meta.url));
 const ROOT = process.argv.includes("--root") ? process.argv[process.argv.indexOf("--root") + 1] : join(homedir(), ".cosmic-phantom");
@@ -49,22 +49,17 @@ function parseSessionTs(lines, idx) {
   return null;
 }
 
-// 内容键 + 细主题键（2026-09-01 用户拍板"决策卡合并优先"）：
-//   命中已有条目（同 topicKey 或正文已含该决策原文）→ 合并追加到既有条目，不再新建卡（治"每句决策词原话都自动落卡"）
+// 只对旧卡正文判重。
 function existingIndex() {
   const keys = new Set();
-  const byTopic = new Map();
   const bodies = [];
-  if (!existsSync(MEM_DIR)) return { keys, byTopic, bodies };
+  if (!existsSync(MEM_DIR)) return { keys, bodies };
   for (const e of listMemoryEntries(MEM_DIR)) {
     const body = e.raw.replace(/^---[\s\S]*?---/, "").trim();
     keys.add(body.slice(0, 20));
     bodies.push(body);
-    const k = topicKey({ meta: e.meta, raw: e.raw, body });
-    if (!byTopic.has(k)) byTopic.set(k, []);
-    byTopic.get(k).push(e);
   }
-  return { keys, byTopic, bodies };
+  return { keys, bodies };
 }
 
 function validateFile(file) {
@@ -90,7 +85,7 @@ function processDate(date) {
   const daily = join(ROOT, "daily", `${date}.md`);
   if (!existsSync(daily)) return { ok: true, date, generated: [], merged: [], skipped: [], failed: [], note: `daily/${date}.md 不存在（无日志可分）` };
   const lines = readFileSync(daily, "utf8").split("\n");
-  const { keys, byTopic, bodies } = existingIndex();
+  const { keys, bodies } = existingIndex();
   const generated = [], merged = [], skipped = [], failed = [];
   const prefix = date.replace(/-/g, "");
   const srcTag = `daily/${date}.md`;
@@ -116,16 +111,7 @@ function processDate(date) {
     if (/(？|\?|吗|呢|什么|怎么|哪些|哪项|为何|为什么|如何)/.test(content)) { skipped.push(content.slice(0, 24) + "…（疑似提问/质疑，非决策）"); return; }
     if (keys.has(content.slice(0, 20))) { skipped.push(content.slice(0, 24) + "…（内容已存在）"); return; }
     const created = parseSessionTs(lines, idx) || `${date}T00:00:00+08:00`;
-    // 合并优先（2026-09-01 拍板）：同细主题已有条目 → 追加原话进既有卡，不新建（治决策卡碎片化）
-    const candKey = topicKey({ meta: { type: "事件" }, raw: content, body: content });
-    const sameTopic = (byTopic.get(candKey) || [])[0];
-    if (sameTopic && !bodies.some(b => b.includes(content))) {
-      if (DRY) { merged.push(`${sameTopic.id} ← ${content.slice(0, 24)}…`); return; }
-      const r = mutateEntryById(MEM_DIR, sameTopic.id, (raw) => raw.replace(/\s+$/, "") + `\n（${date} 追加）${content}\n`);
-      if (r.ok) { merged.push(`${sameTopic.id} ← ${content.slice(0, 24)}…`); return; }
-      failed.push(`${sameTopic.id}: 合并失败`);
-      return;
-    }
+    // 同主题的新内容仍需待审，自动同步不能追加到已确认正文。
     const id = nextId();
     const card = `---
 id: ${id}
@@ -141,6 +127,7 @@ ${content}
     // 幂等：正文已含该决策原文（跨日重复）则跳过
     if (bodies.some(b => b.includes(content))) { skipped.push(content.slice(0, 24) + "…（已有条目含此原文）"); return; }
     if (DRY) { generated.push(id); return; }
+    mkdirSync(MEM_DIR, { recursive: true });
     const tmp = join(MEM_DIR, `.tmp-${id}.md`);
     writeFileSync(tmp, card, "utf8");
     const v = validateFile(tmp);

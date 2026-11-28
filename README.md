@@ -105,13 +105,13 @@ node embed.js build --root <CP_ROOT>
 
 候选默认不会进入普通检索、自动注入、身份卡或恢复胶囊。确认后会保留来源指针、作用域和确认人/时间，便于后续审计。
 
-明确写入旧版长期记忆时，仍可使用兼容入口；它不写入三域产品目录：
+顶层 `add` 创建待审、未归类候选，并传入 `--scope` 和 `--source-ref`。旧参数 `--source` 仍可作为 `--source-ref` 的别名。
 
 ```bash
-node --experimental-sqlite memory-cli.js add "明确要长期保留的内容" --scope workspace --root <CP_ROOT>
+node --experimental-sqlite memory-cli.js add "待审候选" --scope workspace --source-ref 'manual:example' --root <CP_ROOT>
 ```
 
-三域候选先保存在 `candidates/unclassified/`，明确归类并确认后才进入活跃记忆。标准事件可通过 `candidate distill-events --three-domains` 提取待审候选，手动创建、归类、确认、编辑、暂缓、恢复、拒绝和纠错都要求 `--user-confirmed --actor <id>`。默认 `search` 和 `inject` 读取项目域的工作区记忆及偏好域的全局记忆；知识域和其他域、作用域组合需通过显式检索访问。旧版数据保留兼容入口，迁移须显式执行。
+三域候选先保存在 `candidates/unclassified/`，归类后先预览，再由用户确认进入活跃记忆。标准事件可通过 `candidate distill-events --three-domains` 提取待审候选。手动运行 `domains candidate create`、归类、确认、编辑、暂缓、恢复、拒绝和提交纠错都要求 `--user-confirmed --actor <id>`。默认 `search` 和 `inject` 读取项目域的工作区记忆及偏好域的全局记忆；知识域和其他域、作用域组合需通过显式检索访问。旧版数据保留兼容入口，迁移须显式执行。
 
 ## 🔎 检索和证据
 
@@ -181,10 +181,11 @@ node --experimental-sqlite memory-cli.js compatibility report --root <CP_ROOT>  
 
 # 三域候选、确认和显式检索
 node --experimental-sqlite memory-cli.js candidate distill-events --three-domains --apply --root <CP_ROOT>
-node --experimental-sqlite memory-cli.js domains candidate create --content "待审候选" --source-ref "manual:example" --user-confirmed --actor user --root <CP_ROOT>
+node --experimental-sqlite memory-cli.js add "待审候选" --scope workspace --source-ref 'manual:example' --root <CP_ROOT>
 node --experimental-sqlite memory-cli.js domains candidate list --root <CP_ROOT>
 node --experimental-sqlite memory-cli.js domains candidate classify --id <candidate-id> --domain project --user-confirmed --actor user --root <CP_ROOT>
-node --experimental-sqlite memory-cli.js domains candidate confirm --id <candidate-id> --user-confirmed --actor user --root <CP_ROOT>
+node --experimental-sqlite memory-cli.js domains candidate preview --id <candidate-id> --root <CP_ROOT>
+node --experimental-sqlite memory-cli.js domains candidate confirm --id <candidate-id> --preview-hash <hash> --user-confirmed --actor user --root <CP_ROOT>
 node --experimental-sqlite memory-cli.js domains search --query "当前任务" --domain project --root <CP_ROOT>
 node --experimental-sqlite memory-cli.js domains search --query "当前任务" --cross-domain --root <CP_ROOT>
 # 单独运行隔离验收
@@ -201,6 +202,24 @@ node resume-context.js fingerprint --root <CP_ROOT>
 
 # 回归
 npm test
+```
+
+### 纠错与直接激活
+
+提交确认或纠错时，先核对预览，再使用各自返回的哈希。纠错预览和提交都使用同一个当前版本 ID 和相同内容。
+
+```sh
+node --experimental-sqlite memory-cli.js domains correct --id <current-version> --content "更正后的内容" --preview --root <CP_ROOT>
+node --experimental-sqlite memory-cli.js domains correct --id <current-version> --content "更正后的内容" --preview-hash <hash> --user-confirmed --actor user --root <CP_ROOT>
+```
+
+如果纠错已提交但未验证，用返回的新版本 ID 运行 `domains correct --verify --id <new-version>`。如果候选确认因遗留的锁中断，等锁清除后用原预览哈希原样重跑 `domains candidate confirm`。
+
+用户原本就明确要求立即写入活跃记忆时，使用单独的 `domains activate` 流程。`--source-ref` 可填写 `manual:<id>` 或现有的用户事件锚点。核对预览后，沿用相同的内容、域、作用域和来源，并以用户原本的明确请求为依据提交确认。
+
+```sh
+node --experimental-sqlite memory-cli.js domains activate --content "立即写入的内容" --domain preference --scope global --source-ref 'manual:example' --preview --root <CP_ROOT>
+node --experimental-sqlite memory-cli.js domains activate --content "立即写入的内容" --domain preference --scope global --source-ref 'manual:example' --preview-hash <hash> --user-confirmed --actor user --root <CP_ROOT>
 ```
 
 ## 📁 仓库结构

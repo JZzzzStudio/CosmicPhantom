@@ -43,7 +43,10 @@ const created = run(["domains", "candidate", "create", "--content", "Feedback ta
 const candidateId = created.out?.candidate?.candidate_id;
 check("fixture candidate created", created.status === 0 && Boolean(candidateId), JSON.stringify(created.out));
 run(["domains", "candidate", "classify", "--id", candidateId, "--domain", "project", "--user-confirmed", "--actor", "user"]);
-const confirmed = run(["domains", "candidate", "confirm", "--id", candidateId, "--user-confirmed", "--actor", "user"]);
+const preview = run(["domains", "candidate", "preview", "--id", candidateId]);
+const confirmHash = preview.out?.preview_hash;
+if (preview.status !== 0 || !preview.out?.ok || !confirmHash) throw new Error("preview failed: " + JSON.stringify(preview.out));
+const confirmed = run(["domains", "candidate", "confirm", "--id", candidateId, "--preview-hash", confirmHash, "--user-confirmed", "--actor", "user"]);
 const memoryId = confirmed.out?.candidate?.confirmed_memory_id;
 check("fixture entity confirmed", confirmed.status === 0 && Boolean(memoryId), JSON.stringify(confirmed.out));
 const entityFile = path.join(ROOT, "domains", "project", "memories", String(memoryId || "").replace(/-v\d+$/, "") + ".json");

@@ -22,24 +22,50 @@ node --experimental-sqlite memory-cli.js domains candidate list --root "$CP_DEMO
 node --experimental-sqlite memory-cli.js search "周报格式" --bm25-only --root "$CP_DEMO_ROOT"
 ```
 
-提纯预演显示 `wouldCreate: 1`，实际提纯后待审列表出现一条未归类候选。此时默认检索结果为空。复制候选 ID 到 `CP_CANDIDATE_ID`。先归类，再查看候选内容和来源摘要，确认预览内容符合预期后才运行确认命令。
+提纯预演显示 `wouldCreate: 1`，实际提纯后待审列表出现一条未归类候选。此时默认检索结果为空。复制候选 ID 到 `CP_CANDIDATE_ID`。先归类，再预览将写入的内容和来源。用户确认预览后，将返回的哈希填入 `CP_CONFIRM_HASH`，再执行确认。
 
 ```bash
 CP_CANDIDATE_ID='替换成候选 ID'
 node --experimental-sqlite memory-cli.js domains candidate classify --id "$CP_CANDIDATE_ID" --domain preference --user-confirmed --actor demo-user --root "$CP_DEMO_ROOT"
-node --experimental-sqlite memory-cli.js domains candidate show --id "$CP_CANDIDATE_ID" --root "$CP_DEMO_ROOT"
-node --experimental-sqlite memory-cli.js domains candidate confirm --id "$CP_CANDIDATE_ID" --user-confirmed --actor demo-user --root "$CP_DEMO_ROOT"
+node --experimental-sqlite memory-cli.js domains candidate preview --id "$CP_CANDIDATE_ID" --root "$CP_DEMO_ROOT"
+```
+
+```bash
+CP_CONFIRM_HASH='替换成候选预览返回的哈希'
+node --experimental-sqlite memory-cli.js domains candidate confirm --id "$CP_CANDIDATE_ID" --preview-hash "$CP_CONFIRM_HASH" --user-confirmed --actor demo-user --root "$CP_DEMO_ROOT"
 node --experimental-sqlite memory-cli.js search "周报格式" --bm25-only --root "$CP_DEMO_ROOT"
 node --experimental-sqlite memory-cli.js domains candidate source --id "$CP_CANDIDATE_ID" --expand --root "$CP_DEMO_ROOT"
 ```
 
-检索现在返回「周报格式使用表格」，并标明偏好域、全局作用域和来源指针。显式展开来源可以看到当初入账的原话。复制检索命中的 `id` 到 `CP_OLD_MEMORY_ID`，再确认纠错。
+检索现在返回「周报格式使用表格」，并标明偏好域、全局作用域和来源指针。显式展开来源可以看到当初入账的原话。复制检索命中的当前版本 `id` 到 `CP_OLD_MEMORY_ID`，先预览纠错。用户确认后，使用相同的版本 ID 和内容提交，并带上这次纠错预览返回的哈希。
 
 ```bash
-CP_OLD_MEMORY_ID='替换成旧版本 ID'
-node --experimental-sqlite memory-cli.js domains correct --id "$CP_OLD_MEMORY_ID" --content "周报格式使用项目符号。" --user-confirmed --actor demo-user --root "$CP_DEMO_ROOT"
+CP_OLD_MEMORY_ID='替换成当前版本 ID'
+node --experimental-sqlite memory-cli.js domains correct --id "$CP_OLD_MEMORY_ID" --content "周报格式使用项目符号。" --preview --root "$CP_DEMO_ROOT"
+```
+
+```bash
+CP_CORRECT_HASH='替换成纠错预览返回的哈希'
+node --experimental-sqlite memory-cli.js domains correct --id "$CP_OLD_MEMORY_ID" --content "周报格式使用项目符号。" --preview-hash "$CP_CORRECT_HASH" --user-confirmed --actor demo-user --root "$CP_DEMO_ROOT"
 node --experimental-sqlite memory-cli.js search "周报格式" --bm25-only --root "$CP_DEMO_ROOT"
 node --experimental-sqlite memory-cli.js domains memory show --id "$CP_OLD_MEMORY_ID" --root "$CP_DEMO_ROOT"
 ```
 
 同一条搜索只返回「周报格式使用项目符号」。按旧卡号查看仍能看到原文，状态为 `superseded`（已被替代），并指向新版本。新版沿用原始事件指针作为历史来源，纠错内容和确认记录位于新版记忆中。手动实例可保留供查证，也可在演示后删除临时目录。
+
+## 写入恢复
+
+如果确认返回 `CONFIRMATION_AUDIT_PENDING`，记忆已经生效。排除回执里的文件写入错误后，原样重跑 `domains candidate confirm`，沿用原候选 ID 和原预览哈希。若进程中断留下 `.memory-domains.lock`，先核实锁内记录的进程已退出，再移除该实例的锁文件并重试。
+
+如果纠错返回 `VERIFICATION_FAILED` 和 `write_state: committed`，新版已经写入。把回执中的新版本 ID 填入 `CP_NEW_MEMORY_ID`，单独补跑检索验证。
+
+```bash
+CP_NEW_MEMORY_ID='替换成新版本 ID'
+node --experimental-sqlite memory-cli.js domains correct --verify --id "$CP_NEW_MEMORY_ID" --root "$CP_DEMO_ROOT"
+```
+
+## 手动添加与直接激活
+
+顶层 `add "内容" --scope <scope> --source-ref 'manual:<id>'` 创建待审、未归类候选，传入的作用域和来源会保留。旧参数 `--source` 仍可作为 `--source-ref` 的别名。候选按上面的流程归类、预览和确认。
+
+只有用户原本就明确要求立即写入活跃记忆时，才使用单独的 `domains activate --content ... --domain ... --scope ... --source-ref 'manual:<id>' --preview`。来源也可填写现有的用户事件锚点。核对预览后，沿用相同的内容、域、作用域和来源，将 `--preview` 换成 `--preview-hash <hash> --user-confirmed --actor <id>`。确认必须以该用户最初的明确请求为依据。

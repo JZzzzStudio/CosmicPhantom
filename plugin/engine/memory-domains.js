@@ -137,10 +137,18 @@ function candidateIdPaths(root, candidateId) {
 }
 function locateCandidate(root, candidateId) {
   const candidateIdValue = id(candidateId, "candidate_id");
-  const matches = candidateRecords(root).filter(path => readJson(path).candidate_id === candidateIdValue);
-  if (matches.length > 1) fail(`候选存在多个副本: ${candidateIdValue}`, "CANDIDATE_DUPLICATE");
+  const matches = candidateIdPaths(root, candidateIdValue).filter(path => existsSync(path));
+  if (matches.length > 1) {
+    const archivedPath = auditCandidatePath(root, candidateIdValue);
+    if (matches.length === 2 && matches.includes(archivedPath) && readJson(archivedPath).review_status === "confirmed") {
+      fail("确认审计已写入，请重试原确认以清理待审副本", "CONFIRMATION_RECOVERY_REQUIRED");
+    }
+    fail(`候选存在多个副本: ${candidateIdValue}`, "CANDIDATE_DUPLICATE");
+  }
   if (!matches.length) fail(`候选不存在: ${candidateIdValue}`, "CANDIDATE_NOT_FOUND");
-  return { path: matches[0], candidate: readJson(matches[0]) };
+  const candidate = readJson(matches[0]);
+  if (candidate.candidate_id !== candidateIdValue) fail("候选文件与 ID 不一致", "CANDIDATE_DUPLICATE");
+  return { path: matches[0], candidate };
 }
 function entityFiles(root) {
   const base = baseOf(root);
@@ -155,6 +163,22 @@ export function locateEntity(root, memoryId) {
   return found[0];
 }
 function reviewStatus(candidate) { return candidate.review_status || (candidate.state === "candidate" ? "pending" : candidate.state); }
+function candidateEntityId(candidateId) { return `ent-${sha256(candidateId).slice(0, 24)}`; }
+function locateMutableCandidate(root, candidateId) {
+  const located = locateCandidate(root, candidateId);
+  if (located.candidate.state === "candidate" && reviewStatus(located.candidate) !== "rejected" &&
+      MEMORY_DOMAINS.some(primary_domain => existsSync(entityPath(root, { primary_domain, entity_id: candidateEntityId(candidateId) })))) {
+    fail("该候选的记忆已写入，请重试原确认以补齐审计", "CONFIRMATION_RECOVERY_REQUIRED");
+  }
+  return located;
+}
+function previewHash(root, operation, fields) {
+  return sha256(canonical(["cp-domain-preview-v1", baseOf(root), operation, fields]));
+}
+function requirePreview(actual, expected) {
+  if (!actual || !/^[a-f0-9]{64}$/.test(actual)) fail("需要有效的 --preview-hash，请先预览", "PREVIEW_HASH_REQUIRED");
+  if (actual !== expected) fail("预览已失效，请重新预览并获得用户授权", "PREVIEW_STALE");
+}
 function safeSource(input = {}) {
   const sourceRef = text(input.source_ref || `manual:${randomUUID()}`, "source_ref");
   const sourceKind = input.source_kind === undefined ? "manual" : text(input.source_kind, "source_kind");
@@ -272,7 +296,7 @@ export function getCandidate(root, candidateId) { return locateCandidate(root, c
 export function classifyCandidate(root, options = {}) {
   const actor = authorized(options, "候选归类");
   return withWriteLock(root, base => {
-    const located = locateCandidate(base, options.candidate_id), candidate = located.candidate;
+    const located = locateMutableCandidate(base, options.candidate_id), candidate = located.candidate;
     if (candidate.state !== "candidate" || reviewStatus(candidate) !== "pending") fail("只有待审候选可以归类", "CANDIDATE_NOT_PENDING");
     const primary = domain(options.primary_domain, "primary_domain");
     const domains = normalizeDomains(primary, options.domains);
@@ -290,7 +314,7 @@ export function classifyCandidate(root, options = {}) {
 export function editCandidate(root, options = {}) {
   const actor = authorized(options, "候选编辑"), updatedContent = content(options.content);
   return withWriteLock(root, base => {
-    const located = locateCandidate(base, options.candidate_id), candidate = located.candidate;
+    const located = locateMutableCandidate(base, options.candidate_id), candidate = located.candidate;
     if (candidate.state !== "candidate" || ["confirmed", "rejected"].includes(reviewStatus(candidate))) fail("候选当前不可编辑", "CANDIDATE_NOT_EDITABLE");
     if (updatedContent === candidate.content) return { ok: true, idempotent: true, candidate, path: located.path };
     const at = now(), digest = sha256(updatedContent);
@@ -307,7 +331,7 @@ export function editCandidate(root, options = {}) {
 function updateReview(root, options, next, event) {
   const actor = authorized(options, event === "deferred" ? "候选暂缓" : "候选恢复");
   return withWriteLock(root, base => {
-    const located = locateCandidate(base, options.candidate_id), candidate = located.candidate;
+    const located = locateMutableCandidate(base, options.candidate_id), candidate = located.candidate;
     if (candidate.state !== "candidate" || ["rejected", "confirmed"].includes(reviewStatus(candidate))) fail("候选当前不可更新审阅状态", "CANDIDATE_NOT_PENDING");
     if (reviewStatus(candidate) === next) return { ok: true, idempotent: true, candidate, path: located.path };
     if (event === "resumed" && reviewStatus(candidate) !== "deferred") fail("只有暂缓候选可以恢复", "CANDIDATE_NOT_DEFERRED");
@@ -331,7 +355,7 @@ export function rejectCandidate(root, options = {}) {
   const actor = authorized(options, "候选拒绝");
   const reason = options.reason === undefined ? null : content(options.reason);
   return withWriteLock(root, base => {
-    const located = locateCandidate(base, options.candidate_id), candidate = located.candidate;
+    const located = locateMutableCandidate(base, options.candidate_id), candidate = located.candidate;
     if (reviewStatus(candidate) === "rejected") return { ok: true, idempotent: true, candidate, path: located.path };
     if (candidate.state !== "candidate" || reviewStatus(candidate) === "confirmed") fail("候选当前不可拒绝", "CANDIDATE_NOT_REJECTABLE");
     const at = now(), digest = candidate.content_sha256 || sha256(candidate.content);
@@ -347,40 +371,151 @@ export function rejectCandidate(root, options = {}) {
   });
 }
 
+function confirmationPreview(root, candidate) {
+  if (candidate.state !== "candidate" || reviewStatus(candidate) !== "pending") fail("只有待审候选可以确认", "CANDIDATE_NOT_PENDING");
+  if (!candidate.primary_domain) fail("候选必须先由用户明确选择 primary_domain", "PRIMARY_DOMAIN_REQUIRED");
+  const domains = normalizeDomains(candidate.primary_domain, candidate.domains);
+  if (canonical(domains) !== canonical(candidate.domains)) fail("候选 domains 与 primary_domain 不一致", "DOMAINS_INVALID");
+  const preview = {
+    candidate_id: candidate.candidate_id, content: content(candidate.content), primary_domain: candidate.primary_domain,
+    domains, scope: scope(candidate.scope), source: candidate.source,
+  };
+  // Include audit history so edit-then-revert and defer-then-resume invalidate an old preview.
+  return { ok: true, preview, preview_hash: previewHash(root, "confirm", [preview, candidate.audit]) };
+}
+
+export function previewCandidate(root, candidateId) {
+  return confirmationPreview(root, locateCandidate(root, candidateId).candidate);
+}
+
+function initialEntity(fields, memoryId, at, confirmation, audit) {
+  const { content: body, ...metadata } = fields;
+  return {
+    schema_version: 1, ...metadata, current_memory_id: memoryId, created_at: at, updated_at: at,
+    versions: [{ memory_id: memoryId, version: 1, state: "active", content: body, content_sha256: sha256(body), created_at: at, updated_at: at, confirmation, supersedes_memory_id: null, superseded_by: null }],
+    audit: [audit],
+  };
+}
+
 export function confirmCandidate(root, options = {}) {
   const actor = authorized(options, "候选确认");
   return withWriteLock(root, base => {
-    const located = locateCandidate(base, options.candidate_id), candidate = located.candidate;
-    if (candidate.review_status === "confirmed" && candidate.confirmed_memory_id) {
-      const { entity, path } = locateEntity(base, candidate.confirmed_memory_id);
-      return { ok: true, idempotent: true, candidate, memory: currentVersion(entity), path };
+    const candidateId = id(options.candidate_id, "candidate_id");
+    const auditPath = auditCandidatePath(base, candidateId);
+    const pendingPaths = candidateIdPaths(base, candidateId).filter(path => path !== auditPath && existsSync(path));
+    if (pendingPaths.length > 1) fail("候选存在多个待审副本", "CANDIDATE_DUPLICATE");
+    const archived = existsSync(auditPath) ? readJson(auditPath) : null;
+    const entityId = candidateEntityId(candidateId), memoryId = `${entityId}-v1`;
+    const entityPaths = MEMORY_DOMAINS.map(primary_domain => entityPath(base, { primary_domain, entity_id: entityId }))
+      .filter(path => existsSync(path));
+    if (entityPaths.length > 1) fail("候选对应多个记忆实体", "CONFIRMATION_CONFLICT");
+    const existing = entityPaths.length ? { path: entityPaths[0], entity: readJson(entityPaths[0]) } : null;
+    const first = existing?.entity.versions?.find(version => version.memory_id === memoryId);
+    if (archived?.review_status === "confirmed" && pendingPaths.length === 0) {
+      if (archived.candidate_id !== candidateId || archived.confirmed_memory_id !== memoryId ||
+          existing?.entity.entity_id !== entityId || existing.entity.candidate_id !== candidateId || !first) {
+        fail("确认审计缺少对应记忆", "CONFIRMATION_CONFLICT");
+      }
+      if (first.confirmation?.preview_hash) requirePreview(options.preview_hash, first.confirmation.preview_hash);
+      return { ok: true, write_state: "committed", idempotent: true, candidate: archived, memory: currentVersion(existing.entity), path: existing.path, candidate_audit: auditPath };
     }
-    if (candidate.state !== "candidate" || reviewStatus(candidate) !== "pending") fail("只有待审候选可以确认", "CANDIDATE_NOT_PENDING");
-    if (!candidate.primary_domain) fail("候选必须先由用户明确选择 primary_domain", "PRIMARY_DOMAIN_REQUIRED");
-    const domains = normalizeDomains(candidate.primary_domain, candidate.domains);
-    if (canonical(domains) !== canonical(candidate.domains)) fail("候选 domains 与 primary_domain 不一致", "DOMAINS_INVALID");
-    const entityId = `ent-${sha256(candidate.candidate_id).slice(0, 24)}`;
-    const memoryId = `${entityId}-v1`, at = now();
-    const existing = entityFiles(base).map(path => ({ path, entity: readJson(path) })).find(item => item.entity.candidate_id === candidate.candidate_id);
-    const entity = existing?.entity || {
-      schema_version: 1, entity_id: entityId, primary_domain: candidate.primary_domain, domains: [...candidate.domains],
-      scope: candidate.scope, candidate_id: candidate.candidate_id, source: candidate.source,
-      current_memory_id: memoryId, created_at: at, updated_at: at,
-      versions: [{ memory_id: memoryId, version: 1, state: "active", content: candidate.content, content_sha256: sha256(candidate.content), created_at: at, updated_at: at, confirmation: { actor, confirmed_at: at }, supersedes_memory_id: null, superseded_by: null }],
-      audit: [{ event: "confirmed", at, actor, candidate_id: candidate.candidate_id }],
-    };
-    const path = entityPath(base, entity);
-    if (!existing && existsSync(path)) fail(`memory entity 已存在: ${entityId}`, "MEMORY_EXISTS_CONFLICT");
-    atomicWrite(path, entity);
+    if (!pendingPaths.length) fail("找不到待审候选", archived ? "CANDIDATE_NOT_PENDING" : "CANDIDATE_NOT_FOUND");
+    if (archived && archived.review_status !== "confirmed") fail("候选已有不同的审阅结果", "CONFIRMATION_CONFLICT");
+    const candidate = readJson(pendingPaths[0]);
+    if (candidate.candidate_id !== candidateId) fail("候选文件与 ID 不一致", "CONFIRMATION_CONFLICT");
+    const { preview, preview_hash } = confirmationPreview(base, candidate);
+    requirePreview(options.preview_hash, preview_hash);
+    if (existing && (!first?.confirmation || existing.entity.entity_id !== entityId || existing.entity.candidate_id !== candidateId || first.content !== preview.content ||
+        existing.entity.primary_domain !== preview.primary_domain || canonical(existing.entity.domains) !== canonical(preview.domains) ||
+        existing.entity.scope !== preview.scope || canonical(existing.entity.source) !== canonical(preview.source) ||
+        (first.confirmation.preview_hash && first.confirmation.preview_hash !== preview_hash))) {
+      fail("已写入的记忆与候选不一致，请核对实体和审计后再恢复", "CONFIRMATION_CONFLICT");
+    }
+    const at = first?.confirmation.confirmed_at || now();
+    const confirmedBy = first?.confirmation.actor || actor;
+    const entity = existing?.entity || initialEntity({ ...preview, entity_id: entityId }, memoryId, at,
+      { actor, confirmed_at: at, preview_hash }, { event: "confirmed", at, actor, candidate_id: candidateId });
+    const path = existing?.path || entityPath(base, entity);
     const confirmed = {
-      schema_version: candidate.schema_version, candidate_id: candidate.candidate_id, state: "confirmed", review_status: "confirmed",
-      content_sha256: candidate.content_sha256 || sha256(candidate.content), primary_domain: candidate.primary_domain, domains: [...candidate.domains],
-      scope: candidate.scope, source: candidate.source, created_at: candidate.created_at, updated_at: at,
-      confirmed_memory_id: entity.current_memory_id, confirmed_at: entity.versions.find(item => item.memory_id === entity.current_memory_id)?.confirmation?.confirmed_at || at,
-      audit: [...candidate.audit, { event: "confirmed", at, actor, memory_id: entity.current_memory_id }],
+      schema_version: candidate.schema_version, candidate_id: candidateId, state: "confirmed", review_status: "confirmed",
+      content_sha256: sha256(preview.content), primary_domain: preview.primary_domain, domains: preview.domains,
+      scope: preview.scope, source: preview.source, created_at: candidate.created_at, updated_at: at,
+      confirmed_memory_id: memoryId, confirmed_at: at,
+      audit: [...candidate.audit, { event: "confirmed", at, actor: confirmedBy, memory_id: memoryId, preview_hash }],
     };
-    const auditPath = archiveCandidate(base, located, confirmed);
-    return { ok: true, idempotent: Boolean(existing), candidate: confirmed, memory: currentVersion(entity), path, candidate_audit: auditPath };
+    if (archived && (archived.candidate_id !== candidateId || archived.confirmed_memory_id !== memoryId ||
+        archived.content_sha256 !== confirmed.content_sha256 || archived.audit?.at(-1)?.preview_hash !== preview_hash)) {
+      fail("已存在的确认审计与本次确认不一致", "CONFIRMATION_CONFLICT");
+    }
+    if (!existing) atomicWrite(path, entity);
+    try {
+      // The entity is the commit. A retry may finish the audit or just remove the pending copy.
+      if (!archived) atomicWrite(auditPath, confirmed);
+      unlinkSync(pendingPaths[0]);
+    } catch (error) {
+      return { ok: false, code: "CONFIRMATION_AUDIT_PENDING", error: error.code || "AUDIT_WRITE_FAILED", write_state: "memory_written_audit_pending",
+        candidate_id: candidateId, memory_id: memoryId, recovery: "retry_original_confirmation", path };
+    }
+    return { ok: true, write_state: "committed", idempotent: Boolean(existing), candidate: archived || confirmed, memory: currentVersion(entity), path, candidate_audit: auditPath };
+  });
+}
+
+function directSource(root, ref) {
+  const sourceRef = text(ref, "source_ref");
+  if (/^manual:[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(sourceRef)) return { kind: "manual", source_ref: sourceRef };
+  const anchor = /^events\.db:cp-evt-v2:([a-f0-9]{32})$/.exec(sourceRef)?.[1];
+  if (!anchor) fail("来源须为 manual:<标识> 或标准事件锚点", "SOURCE_INVALID");
+  const file = join(root, "events.db");
+  if (!existsSync(file)) fail("找不到来源事件库", "SOURCE_UNAVAILABLE");
+  let db;
+  try {
+    const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+    db = new DatabaseSync(file, { readOnly: true });
+    const rows = db.prepare(`SELECT e.instance, e.mid FROM events e
+      WHERE e.sensitive = 0 AND e.role = 'user' AND length(trim(e.content)) > 0
+      AND NOT EXISTS (SELECT 1 FROM event_tombstones t WHERE t.instance=e.instance AND t.mid=CAST(e.mid AS TEXT) AND t.action='purge')
+      AND NOT EXISTS (SELECT 1 FROM events r WHERE r.instance='redact' AND (
+        r.mid='redact:' || e.instance || ':' || e.mid OR
+        (instr(COALESCE(r.content,''), 'target=')=0 AND r.mid='redact:' || e.mid)))`).iterate();
+    for (const row of rows) {
+      if (sha256(`${row.instance}\0${row.mid}`).slice(0, 32) === anchor) return { kind: "user_said", source_ref: sourceRef };
+    }
+  } catch {
+    fail("来源事件库无法只读校验", "SOURCE_UNAVAILABLE");
+  } finally { db?.close(); }
+  fail("事件来源不存在、不可用或不是用户消息", "SOURCE_UNAVAILABLE");
+}
+
+export function previewDirectActivation(root, options = {}) {
+  const primary = domain(options.primary_domain, "primary_domain");
+  const preview = {
+    activation_mode: "explicit_direct", candidate_id: null, content: content(options.content), primary_domain: primary,
+    domains: normalizeDomains(primary, options.domains), scope: scope(text(options.scope, "scope")),
+    source: directSource(baseOf(root), options.source_ref),
+  };
+  return { ok: true, preview, preview_hash: previewHash(root, "activate", preview) };
+}
+
+export function activateDirect(root, options = {}) {
+  const actor = authorized(options, "立即生效");
+  return withWriteLock(root, base => {
+    const { preview, preview_hash } = previewDirectActivation(base, options);
+    requirePreview(options.preview_hash, preview_hash);
+    const entityId = `direct-${preview_hash.slice(0, 24)}`, memoryId = `${entityId}-v1`;
+    const path = entityPath(base, { entity_id: entityId, primary_domain: preview.primary_domain });
+    if (existsSync(path)) {
+      const entity = readJson(path);
+      if (entity.audit?.[0]?.preview_hash !== preview_hash || entity.activation_mode !== "explicit_direct") fail("直写实体已存在且审计不符", "MEMORY_EXISTS_CONFLICT");
+      return { ok: true, idempotent: true, write_state: "committed", memory: currentVersion(entity), path };
+    }
+    const at = now();
+    const entity = initialEntity({ ...preview, entity_id: entityId }, memoryId, at, { actor, confirmed_at: at },
+      { event: "activated", activation_mode: "explicit_direct", actor, at, source: preview.source, preview_hash,
+        validation: { content: "passed", domains: "passed", scope: "passed", source: "passed" } });
+    ensureProductLayout(base);
+    // Store the audit and active version in the same atomic replacement.
+    atomicWrite(path, entity);
+    return { ok: true, idempotent: false, write_state: "committed", memory: currentVersion(entity), path };
   });
 }
 
@@ -464,13 +599,59 @@ export function activeDomainDocs(root, accepts = () => true) {
   return docs;
 }
 
+function correctionPreview(root, entity, expectedId, nextContent) {
+  const old = currentVersion(entity);
+  if (!old || old.state !== "active") fail("记忆当前不可纠正", "MEMORY_NOT_ACTIVE");
+  if (expectedId !== old.memory_id) fail(`当前卡已变更为 ${old.memory_id}，请查看后重新预览`, "MEMORY_VERSION_STALE");
+  const preview = { entity_id: entity.entity_id, expected_memory_id: old.memory_id, old_content: old.content, content: content(nextContent),
+    primary_domain: entity.primary_domain, domains: entity.domains, scope: entity.scope };
+  return { ok: true, preview, preview_hash: previewHash(root, "correct", preview) };
+}
+
+export function previewCorrection(root, options = {}) {
+  const expectedId = options.memory_id;
+  const { entity } = locateEntity(root, expectedId);
+  return correctionPreview(root, entity, expectedId, options.content);
+}
+
+function verifyCorrection(root, entity, old, next) {
+  let verification;
+  try {
+    const lane = { domain: entity.primary_domain, scope: entity.scope };
+    const oldProbe = searchMemories(root, { ...lane, query: old.content });
+    const newProbe = searchMemories(root, { ...lane, query: next.content });
+    verification = {
+      old_version_stopped: !oldProbe.results.some(item => item.memory_id === old.memory_id),
+      new_version_retrievable: newProbe.results.some(item => item.memory_id === next.memory_id),
+    };
+  } catch (error) {
+    verification = { old_version_stopped: null, new_version_retrievable: null, probe_error: error.code || "SEARCH_FAILED" };
+  }
+  const verified = verification.old_version_stopped === true && verification.new_version_retrievable === true;
+  return { ok: verified, write_state: "committed", old, memory: next, verification,
+    ...(verified ? {} : { code: "VERIFICATION_FAILED", recovery: { action: "reverify_correction", memory_id: next.memory_id } }) };
+}
+
+export function reverifyCorrection(root, memoryId) {
+  const { entity } = locateEntity(root, memoryId);
+  const next = currentVersion(entity);
+  if (next?.memory_id !== memoryId) fail("该卡已不是当前版本", "MEMORY_VERSION_STALE");
+  const old = entity.versions.find(version => version.memory_id === next.supersedes_memory_id);
+  if (!old) fail("缺少纠错前的版本", "CORRECTION_NOT_FOUND");
+  const result = verifyCorrection(root, entity, old, next);
+  // The read-only check does not acquire the write lock. Detect a concurrent correction.
+  if (locateEntity(root, memoryId).entity.current_memory_id !== memoryId) fail("验证期间当前卡已变更", "MEMORY_VERSION_STALE");
+  return result;
+}
+
 export function correctMemory(root, options = {}) {
-  const actor = authorized(options, "记忆纠错"), nextContent = content(options.content);
+  const actor = authorized(options, "记忆纠错");
   return withWriteLock(root, base => {
-    const located = locateEntity(base, options.memory_id || options.entity_id), entity = located.entity;
-    const old = currentVersion(entity);
-    if (!old || old.state !== "active") fail("记忆当前不可纠正", "MEMORY_NOT_ACTIVE");
-    if (nextContent === old.content) return { ok: true, idempotent: true, memory: old, path: located.path };
+    const located = locateEntity(base, options.memory_id), entity = located.entity;
+    const { preview, preview_hash } = correctionPreview(base, entity, options.memory_id, options.content);
+    requirePreview(options.preview_hash, preview_hash);
+    const old = currentVersion(entity), nextContent = preview.content;
+    if (nextContent === old.content) return { ok: true, write_state: "unchanged", idempotent: true, memory: old, path: located.path };
     const versionNumber = Math.max(...entity.versions.map(item => Number(item.version) || 0)) + 1;
     const at = now(), memoryId = `${entity.entity_id}-v${versionNumber}`;
     const oldVersion = { ...old, state: "superseded", superseded_by: memoryId, updated_at: at };
@@ -481,17 +662,10 @@ export function correctMemory(root, options = {}) {
     const updatedEntity = {
       ...entity, current_memory_id: memoryId, updated_at: at,
       versions: [...entity.versions.filter(item => item.memory_id !== old.memory_id), oldVersion, nextVersion],
-      audit: [...entity.audit, { event: "corrected", at, actor, from: old.memory_id, to: memoryId }],
+      audit: [...entity.audit, { event: "corrected", at, actor, from: old.memory_id, to: memoryId, preview_hash }],
     };
     atomicWrite(located.path, updatedEntity);
-    const oldProbe = searchMemories(base, { domain: entity.primary_domain, scope: entity.scope, query: old.content });
-    const newProbe = searchMemories(base, { domain: entity.primary_domain, scope: entity.scope, query: nextContent });
-    const verification = {
-      old_version_stopped: !oldProbe.results.some(item => item.memory_id === old.memory_id),
-      new_version_retrievable: newProbe.results.some(item => item.memory_id === memoryId),
-    };
-    const verified = verification.old_version_stopped && verification.new_version_retrievable;
-    return { ok: verified, ...(verified ? {} : { code: "VERIFICATION_FAILED" }), idempotent: false, old: oldVersion, memory: nextVersion, verification, path: located.path };
+    return { ...verifyCorrection(base, updatedEntity, oldVersion, nextVersion), idempotent: false, path: located.path };
   });
 }
 

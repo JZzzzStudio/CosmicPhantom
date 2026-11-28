@@ -45,6 +45,35 @@ source input -> event ledger -> review candidate -> user approval -> active memo
 
 A candidate stays outside default search and injection until approval. Use an explicit domain or cross-domain query to retrieve knowledge or other domain and scope combinations.
 
+### Review and correct memories
+
+Top-level `add` creates a pending, unclassified candidate and passes through `--scope` and `--source-ref`. The legacy `--source` flag remains an alias for `--source-ref`. Run `node --experimental-sqlite memory-cli.js` with the following arguments, using the same `--root <CP_ROOT>` for each command. After classification, review the preview and confirm with its returned hash.
+
+```text
+add "Use tables for weekly reports" --scope global --source-ref 'manual:weekly-report'
+domains candidate classify --id <candidate-id> --domain preference --user-confirmed --actor <id>
+domains candidate preview --id <candidate-id>
+domains candidate confirm --id <candidate-id> --preview-hash <hash> --user-confirmed --actor <id>
+```
+
+To correct an active memory, preview against its current version ID. After user approval, submit the same ID and content with the correction preview’s hash.
+
+```text
+domains correct --id <current-version> --content "Use bullet points for weekly reports" --preview
+domains correct --id <current-version> --content "Use bullet points for weekly reports" --preview-hash <hash> --user-confirmed --actor <id>
+```
+
+If the correction was committed but verification did not complete, use `domains correct --verify --id <new-version>` with the returned new version ID. If a stale lock interrupted candidate confirmation, wait until the lock is cleared and rerun the original `domains candidate confirm` command with the same preview hash.
+
+### Activate a memory directly
+
+Use the separate `domains activate` command when the user’s original request explicitly calls for immediate activation. Supply `manual:<id>` or an existing user event anchor as the source reference. Review the preview, then submit the same content, domain, scope, and source reference with its hash. Use the original explicit request as the basis for `--user-confirmed` and identify the confirming user with `--actor`.
+
+```text
+domains activate --content "Use tables for weekly reports" --domain preference --scope global --source-ref 'manual:weekly-report' --preview
+domains activate --content "Use tables for weekly reports" --domain preference --scope global --source-ref 'manual:weekly-report' --preview-hash <hash> --user-confirmed --actor <id>
+```
+
 ## Documentation
 
 - [中文 README](README.md)

@@ -5,8 +5,8 @@
  * 命令:
  *   search <q> [--top N] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--scope global|workspace]
  *                                 检索（BM25，中文单字切分，<500 条够用；时序/scope 过滤 2026-08-13 实装）
- *   add <content> [--scope S] [--tags T1,T2] [--type 偏好|事件|规则] [--source SRC]
- *                                 写入条目（前置 validate 三层校验；吸收点A：写前查重候选提示）
+ *   add <content> [--scope global|workspace] [--source-ref SRC]
+ *                                 创建未归类的待审候选
  *   log --transcript <f> [--session id]   写强制入口（转发 log_turn.js 逻辑）
  *   inject --hint <ctx> [--top N]         读强制入口（转发 inject.js 逻辑）
  *   import --from <dir>           导入既有记忆目录（只读拷贝 + source 指针）
@@ -375,10 +375,16 @@ function addActiveMemory(content, opts = {}) {
 }
 
 function cmdAdd(content, opts) {
-  // `add` is the explicit user-facing write path. Automatic extraction uses
-  // `candidate add`; candidate confirmation remains the only promotion path.
-  try { out(addActiveMemory(content, opts)); }
-  catch (error) { out({ added: false, error: String(error.message || error), code: error.code || "MEMORY_WRITE_ERROR" }); }
+  if (!memoryDomains) return out({ ok: false, code: "MEMORY_DOMAINS_MODULE_MISSING" });
+  try {
+    const result = memoryDomains.createCandidate(ROOT, {
+      content, scope: opts.scope, source_ref: opts.source, source_kind: opts.sourceKind,
+      actor: get("--actor") || "manual-add", explicit_user_confirmation: true,
+    });
+    return out({ ...result, state: "pending", note: "已保存为待审候选，请归类后预览并确认" });
+  } catch (error) {
+    return out({ ok: false, error: String(error.message || error), code: error.code || "MEMORY_WRITE_ERROR" });
+  }
 }
 
 function candidateArg(args, flag) {
@@ -781,6 +787,10 @@ function cmdSupersede(oldId, newId, opts = {}) {
     if (!oldId) return out({ ok: false, error: "用法: supersede <id> --rollback" });
     const e = findEntry(MEM_DIR, oldId);
     if (!e) return out({ ok: false, error: `卡 ${oldId} 不存在` });
+    if (String(e.meta.status || "").includes("待验证")) return out({ ok: false, code: "LEGACY_CONFIRMATION_REQUIRED", error: "待验证卡须先经过 confirm" });
+    if (!e.meta.supersededBy && !String(e.meta.status || "").includes("冲突")) {
+      return out({ ok: false, code: "LEGACY_ROLLBACK_NOT_APPLICABLE", error: "该卡没有可回滚的替代或冲突记录" });
+    }
     if (opts.preview) return out({ ok: true, preview: true, id: oldId, supersededBy: e.meta.supersededBy || null, will: "清除 superseded_by + 状态→🟢当前" });
     const r = mutateEntryById(MEM_DIR, oldId, (raw) => {
       let next = raw.replace(/^status:.*$/m, "status: 🟢当前");
@@ -798,6 +808,9 @@ function cmdSupersede(oldId, newId, opts = {}) {
   const newEntry = findEntry(MEM_DIR, newId);
   if (!oldEntry) return out({ ok: false, error: `旧卡 ${oldId} 不存在` });
   if (!newEntry) return out({ ok: false, error: `新卡 ${newId} 不存在——先落后删：先建新卡再 supersede` });
+  if ([oldEntry, newEntry].some(entry => String(entry.meta.status || "").includes("待验证"))) {
+    return out({ ok: false, code: "LEGACY_CONFIRMATION_REQUIRED", error: "待验证卡须先经过 confirm" });
+  }
   const tmpNew = join(MEM_DIR, `.tmp-supersede-${newId}.md`);
   writeFileSync(tmpNew, newEntry.raw, "utf8");
   const v = validateCheck(tmpNew);
@@ -2176,6 +2189,7 @@ function cmdDedup(args) {
   const docs = loadMemoryDocs(MEM_DIR);
   const groups = new Map();
   for (const d of docs) {
+    if (String(d.meta.status || "").includes("待验证")) continue;
     const body = d.body.trim();
     if (body.length <= 10) continue;   // 过短正文不并（误合并风险）
     if (!groups.has(body)) groups.set(body, []);
@@ -2264,7 +2278,7 @@ function cmdCompatibility(args = []) {
   catch (error) { return out({ ok: false, error: String(error.message || error), code: "LEGACY_COMPAT_REPORT_FAILED" }); }
 }
 
-const DOMAIN_VALUE_FLAGS = new Set(["--root", "--bytes", "--scope", "--source-ref", "--source-kind", "--review-status", "--id", "--domain", "--domains", "--actor", "--reason", "--query", "--content"]);
+const DOMAIN_VALUE_FLAGS = new Set(["--root", "--bytes", "--scope", "--source-ref", "--source-kind", "--review-status", "--id", "--domain", "--domains", "--actor", "--reason", "--query", "--content", "--preview-hash"]);
 function domainsPositionals(args) {
   const values = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -2279,8 +2293,16 @@ function domainsPositionals(args) {
   return values;
 }
 
+function domainSwitch(args, flag) {
+  for (let index = 0; index < args.length; index += 1) {
+    if (DOMAIN_VALUE_FLAGS.has(args[index])) index += 1;
+    else if (args[index] === flag) return true;
+  }
+  return false;
+}
+
 function domainsAuthorization(args) {
-  return { explicit_user_confirmation: args.includes("--user-confirmed"), actor: candidateArg(args, "--actor") };
+  return { explicit_user_confirmation: domainSwitch(args, "--user-confirmed"), actor: candidateArg(args, "--actor") };
 }
 
 function cmdDomains(args = []) {
@@ -2323,13 +2345,25 @@ function cmdDomains(args = []) {
       result = memoryDomains.resumeCandidate(ROOT, { candidate_id: candidateArg(args, "--id"), ...options });
     } else if (resource === "candidate" && action === "reject") {
       result = memoryDomains.rejectCandidate(ROOT, { candidate_id: candidateArg(args, "--id"), reason: candidateArg(args, "--reason"), ...options });
+    } else if (resource === "candidate" && action === "preview") {
+      result = memoryDomains.previewCandidate(ROOT, candidateArg(args, "--id"));
     } else if (resource === "candidate" && action === "confirm") {
-      result = memoryDomains.confirmCandidate(ROOT, { candidate_id: candidateArg(args, "--id"), ...options });
+      result = memoryDomains.confirmCandidate(ROOT, { candidate_id: candidateArg(args, "--id"), preview_hash: candidateArg(args, "--preview-hash"), ...options });
     } else if (resource === "correct") {
       const values = domainsPositionals(args.slice(1));
-      result = memoryDomains.correctMemory(ROOT, { memory_id: candidateArg(args, "--id") || values[0], content: candidateArg(args, "--content") || values[1], ...options });
+      const input = { memory_id: candidateArg(args, "--id") || values[0], content: candidateArg(args, "--content") || values[1], preview_hash: candidateArg(args, "--preview-hash"), ...options };
+      const isPreview = domainSwitch(args, "--preview"), isVerify = domainSwitch(args, "--verify");
+      if (isPreview && isVerify) return out({ ok: false, code: "INVALID_ARGS" });
+      if (isPreview) result = memoryDomains.previewCorrection(ROOT, input);
+      else if (isVerify) result = memoryDomains.reverifyCorrection(ROOT, input.memory_id);
+      else result = memoryDomains.correctMemory(ROOT, input);
+    } else if (resource === "activate") {
+      const input = { content: candidateArg(args, "--content"), scope: candidateArg(args, "--scope"),
+        primary_domain: candidateArg(args, "--domain"), domains: candidateArg(args, "--domains")?.split(",").map(value => value.trim()),
+        source_ref: candidateArg(args, "--source-ref"), preview_hash: candidateArg(args, "--preview-hash"), ...options };
+      result = domainSwitch(args, "--preview") ? memoryDomains.previewDirectActivation(ROOT, input) : memoryDomains.activateDirect(ROOT, input);
     } else {
-      return out({ ok: false, error: "用法: domains status | search | candidate create|list|show|source|classify|edit|defer|resume|reject|confirm | memory show | correct" , code: "INVALID_COMMAND" });
+      return out({ ok: false, error: "用法: domains status | search | candidate create|list|show|source|classify|edit|defer|resume|reject|preview|confirm | memory show | correct | activate", code: "INVALID_COMMAND" });
     }
     return out(result);
   } catch (error) {
@@ -2492,7 +2526,8 @@ const args = process.argv.slice(2);
 const cmd = args[0];
 const candidateDistillDryRun = cmd === "candidate" && args[1] === "distill-events" && !args.includes("--apply");
 const domainsReadOnly = cmd === "domains" && (["status", "search"].includes(args[1]) ||
-  (args[1] === "candidate" && ["list", "show", "source"].includes(args[2])) || (args[1] === "memory" && args[2] === "show"));
+  (args[1] === "candidate" && ["list", "show", "source", "preview"].includes(args[2])) || (args[1] === "memory" && args[2] === "show") ||
+  (["correct", "activate"].includes(args[1]) && domainSwitch(args, "--preview")) || (args[1] === "correct" && domainSwitch(args, "--verify")));
 const feedbackReadOnly = cmd === "feedback" && ["stats", "list", "rebuild"].includes(args[1]);
 // T00 根隔离护树：引擎态下写命令默认拒绝；显式 domains 查询保持只读。
 if (WRITE_CMDS.has(cmd) && MODE !== "instance" && !candidateDistillDryRun && !domainsReadOnly && !feedbackReadOnly && !process.argv.includes("--allow-engine-write")) {
@@ -2589,7 +2624,7 @@ switch (cmd) {
   case "migrate": await cmdMigrate(args.slice(1)); break;
   case "feedback": cmdFeedback(args.slice(1)); break;
   case "recall": await cmdRecall(positionalAfterCommand(), positiveInt(get("--days"), 3, 30), positiveInt(get("--bytes"), 3000, 20000)); break;
-  case "add": cmdAdd(args[1], { scope: get("--scope"), tags: get("--tags"), type: get("--type"), source: get("--source"), epistemic: get("--epistemic"), sourceKind: get("--source-kind"), situation: get("--situation"), entities: get("--entities") }); break;
+  case "add": cmdAdd(args[1], { scope: get("--scope"), source: get("--source-ref") || get("--source"), sourceKind: get("--source-kind") }); break;
   case "log": cmdLog(get("--transcript"), get("--session")); break;
   case "inject": cmdInject(get("--hint"), Number(get("--top") || 3)); break;
   case "current": cmdCurrent(args[1] || "show", args.slice(2)); break;

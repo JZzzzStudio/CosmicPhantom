@@ -124,7 +124,7 @@ The review contract is:
 
 - Show the candidate text, short source summary, time, and safety state first.
 - Expand only the requested source event and minimal surrounding context.
-- Editing changes the candidate and preserves its edit history; saving an edit does not activate it.
+- Editing preserves candidate history. Three-domain confirmation requires a preview fingerprint that binds the text, classification, scope, and review history. An edit invalidates the previous preview.
 - Approve, reject, postpone, and restore are separate explicit actions.
 - Batch actions require an explicit candidate set and one action; suspected duplicates and conflicts are excluded by default.
 - Rejecting preserves a minimal audit record and suppresses immediate regeneration of the same proposition.
@@ -156,14 +156,14 @@ normalize query
 
 ## 8. Correction and replacement
 
-A correction starts from the memory card or retrieval result. The user edits the new content and explicitly confirms it. CP records a replacement relation rather than erasing the old evidence.
+A correction starts from the current memory card or retrieval result. The user previews and confirms the proposed correction. At write time CP checks that the version in the preview is still current. CP retains the old version and records which new version replaced it.
 
 Completion requires two local checks:
 
 1. The new version is retrievable under a targeted query.
 2. The old version is absent from current-valid results, while remaining available for audit and source inspection.
 
-If either check fails, CP reports correction verification failure. It does not claim success merely because a file was written.
+If either check fails after the replacement is saved, CP reports `VERIFICATION_FAILED` with `write_state: committed` and the new version ID. That ID lets the caller rerun the checks without creating another version.
 
 ## 9. Standalone plugin boundary
 
