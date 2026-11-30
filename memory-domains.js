@@ -720,21 +720,22 @@ export function residentDomainDocs(root, options = {}) {
   return { docs, mode: crossDomain ? "cross" : requested ? "explicit" : "resident", domain: requested, crossDomain };
 }
 
-export function activeDomainDocs(root, accepts = () => true) {
+export function activeDomainDocs(root, accepts = () => true, options = {}) {
   const docs = [];
   const allows = sourceVisibility(root);
   for (const filePath of entityFiles(root)) {
-    const entity = readJson(filePath), version = currentVersion(entity);
+    let entity, version;
+    try { entity = readJson(filePath); version = currentVersion(entity); } catch (error) { if (options.strict !== false) throw error; continue; }
     if (!version || version.state !== "active" || !accepts(entity) || !entitySourceVisible(allows, entity)) continue;
     const title = String(version.content.split("\n")[0] || "").trim().slice(0, 60) || entity.entity_id;
     const meta = {
       id: version.memory_id, created: version.created_at, status: "🟢当前", scope: entity.scope, title,
-      lane: "domain", domain: entity.primary_domain, domains: [...entity.domains],
+      lane: "domain", domain: entity.primary_domain, domains: [...entity.domains], type: entity.primary_domain,
       entity_id: entity.entity_id, state: version.state, source: entity.source, candidate_id: entity.candidate_id,
       original_event_ref: originalEventRef(entity),
     };
     const raw = `---\nid: ${meta.id}\ncreated: ${meta.created}\nstatus: ${meta.status}\nscope: ${meta.scope}\ntitle: ${title}\ndomain: ${meta.domain}\nlane: domain\n---\n\n${version.content}`;
-    docs.push({ path: `${filePath}#${version.memory_id}`, raw, body: version.content, meta });
+    docs.push({ id: version.memory_id, path: `${filePath}#${version.memory_id}`, raw, body: version.content, meta });
   }
   return docs;
 }

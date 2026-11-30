@@ -2864,7 +2864,9 @@ switch (cmd) {
   case "tree": {
     // T04 表示层：构建主题树 + 结构摘要（派生，可删可重建）
     const { buildTree, writeTree, treeStats } = await import("./topic-tree.js");
-    const entries = listMemoryEntries(MEM_DIR);
+    const legacyEntries = listMemoryEntries(MEM_DIR);
+    const domainEntries = memoryDomains ? memoryDomains.activeDomainDocs(ROOT, () => true, { strict: false }) : [];
+    const entries = [...legacyEntries, ...domainEntries];
     const tree = buildTree(entries);
     const dir = writeTree(ROOT, tree);
     out({ ok: true, dir, nodes: tree.nodes.length, corpusHash: tree.corpusHash, ...treeStats(ROOT, entries) });
