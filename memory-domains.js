@@ -277,6 +277,39 @@ export function distillEventCandidate(root, input, apply) {
   });
 }
 
+export function domainStats(root) {
+  const allows = sourceVisibility(root);
+  const rows = [];
+  for (const filePath of entityFiles(root)) {
+    const entity = readJson(filePath), version = currentVersion(entity);
+    if (!version) continue;
+    rows.push({
+      domain: entity.primary_domain || "unknown",
+      scope: entity.scope || "unknown",
+      state: version.state,
+      visible: entitySourceVisible(allows, entity),
+    });
+  }
+  const active = rows.filter((row) => row.state === "active");
+  const countBy = (list, key) => list.reduce((acc, row) => {
+    const value = row[key] || "unknown";
+    acc[value] = (acc[value] || 0) + 1;
+    return acc;
+  }, {});
+  return {
+    ok: true,
+    total: rows.length,
+    active: active.length,
+    archived: rows.filter((row) => row.state === "archived").length,
+    by_domain: countBy(rows, "domain"),
+    by_scope: countBy(rows, "scope"),
+    active_by_domain: countBy(active, "domain"),
+    visible: active.filter((row) => row.visible).length,
+    hidden: active.filter((row) => !row.visible).length,
+    index_coverage: { legacy_index: "memories-only", domain_entities_indexed: 0 },
+  };
+}
+
 export function listMemorySummaries(root, options = {}) {
   const requested = options.domain === undefined || options.domain === null || options.domain === "" ? null : domain(options.domain);
   const crossDomain = options.cross_domain === true || options.crossDomain === true;

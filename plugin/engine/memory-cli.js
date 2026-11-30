@@ -1842,7 +1842,12 @@ function cmdVerify() {
   if (candidateInfo.available && candidateInfo.issues.length) {
     stale.push(`[candidate] ${candidateInfo.issues.length} 条候选来源/升格异常（broken=${candidateInfo.brokenReferences}, duplicate=${candidateInfo.duplicateActivations}, unconfirmed=${candidateInfo.unconfirmedCurrent}）`);
   }
-  out({ auditedAt: new Date().toISOString(), mode: MODE, root: ROOT, semantic: semanticInfo, total: entries.length, fields: { cards: entries.length, situation: situationCount, entities: entitiesCount, epistemic: epistemicDist, correctionsTop, conflicts: conflictCards.length, conflictIds: conflictCards.slice(0, 5) }, noise, empty, legacy, noiseRate: entries.length ? +(noise / entries.length).toFixed(3) : 0, bad: bad.slice(0, 20), stale, indexDrift: drift, indexHint: drift ? "索引与真源不一致，运行 index 重建" : undefined, absorption, injections, work: workInfo, coverage: coverageInfo, candidates: candidateInfo, sync: syncInfo, map: mapInfo, graph: graphInfo, failopen: failopenInfo, privacy: privacyInfo, tree: treeInfo, tags: tagsInfo });
+  let domainsInfo = { available: false };
+  if (memoryDomains) {
+    try { domainsInfo = memoryDomains.domainStats(ROOT); }
+    catch (error) { domainsInfo = { available: false, error: String(error.message || error) }; }
+  }
+  out({ auditedAt: new Date().toISOString(), mode: MODE, root: ROOT, domains: domainsInfo, semantic: semanticInfo, total: entries.length, fields: { cards: entries.length, situation: situationCount, entities: entitiesCount, epistemic: epistemicDist, correctionsTop, conflicts: conflictCards.length, conflictIds: conflictCards.slice(0, 5) }, noise, empty, legacy, noiseRate: entries.length ? +(noise / entries.length).toFixed(3) : 0, bad: bad.slice(0, 20), stale, indexDrift: drift, indexHint: drift ? "索引与真源不一致，运行 index 重建" : undefined, absorption, injections, work: workInfo, coverage: coverageInfo, candidates: candidateInfo, sync: syncInfo, map: mapInfo, graph: graphInfo, failopen: failopenInfo, privacy: privacyInfo, tree: treeInfo, tags: tagsInfo });
 }
 
 function cmdDistill(days = 30, dryRun = false) {
@@ -2293,8 +2298,16 @@ confirmed: ${now}`));
 
 function cmdCompatibility(args = []) {
   if (!legacyCompat) return out({ ok: false, error: "兼容报告模块不可用", code: "LEGACY_COMPAT_MODULE_MISSING" });
-  try { return out(legacyCompat(ROOT, { details: args.includes("--details") })); }
-  catch (error) { return out({ ok: false, error: String(error.message || error), code: "LEGACY_COMPAT_REPORT_FAILED" }); }
+  try {
+    const report = legacyCompat(ROOT, { details: args.includes("--details") });
+    if (memoryDomains) {
+      try { report.domains = memoryDomains.domainStats(ROOT); }
+      catch (error) { report.domains = { available: false, error: String(error.message || error) }; }
+    }
+    return out(report);
+  } catch (error) {
+    return out({ ok: false, error: String(error.message || error), code: "LEGACY_COMPAT_REPORT_FAILED" });
+  }
 }
 
 const DOMAIN_VALUE_FLAGS = new Set(["--root", "--bytes", "--scope", "--source-ref", "--source-kind", "--review-status", "--id", "--domain", "--domains", "--actor", "--reason", "--query", "--content", "--preview-hash", "--verify-query"]);
