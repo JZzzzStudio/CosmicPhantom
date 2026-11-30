@@ -83,7 +83,7 @@ try {
   const sourceRefs = candidates.map((candidate) => candidate.source_ref);
   check("revision creates a separate opaque source candidate", new Set(sourceRefs).size === 3 && sourceRefs.every((value) => /^events\.db:cp-evt-v2:[a-f0-9]{32}$/.test(value)), JSON.stringify(sourceRefs));
   check("candidate source refs do not expose adapter identifiers", candidates.every((candidate) => !JSON.stringify(candidate).includes("source-a") && !JSON.stringify(candidate).includes("msg-")), JSON.stringify(candidates));
-  check("candidate content is derived from explicit user intent", candidates.some((candidate) => candidate.content === "我偏好简洁的中文回复") && candidates.some((candidate) => candidate.content === "把未确认候选注入默认上下文"), JSON.stringify(candidates));
+  check("candidate content keeps rule negation", candidates.some((candidate) => candidate.content === "我偏好简洁的中文回复") && candidates.some((candidate) => candidate.content === "禁止：把未确认候选注入默认上下文" && candidate.kind === "rule"), JSON.stringify(candidates));
 
   result = run(["candidate", "distill-events", "--apply"]);
   check("repeat apply is idempotent", result.status === 0 && result.json?.created === 0 && result.json?.alreadyExists === 3, JSON.stringify(result.json));

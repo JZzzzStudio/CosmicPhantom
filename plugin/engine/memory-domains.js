@@ -219,10 +219,11 @@ export function ensureProductLayout(root) {
   return { ok: true, root: base };
 }
 
-function writePendingCandidate(base, { candidateId, textContent, itemScope, source, actor }) {
+function writePendingCandidate(base, { candidateId, textContent, itemScope, source, actor, kind = null }) {
   const at = now();
   const candidate = {
     schema_version: 1, candidate_id: candidateId, state: "candidate", review_status: "pending",
+    kind,
     content: textContent, content_sha256: sha256(textContent), primary_domain: null, domains: [], scope: itemScope,
     source, created_at: at, updated_at: at, audit: [{ event: "created", at, actor }],
   };
@@ -241,7 +242,7 @@ export function createCandidate(root, input = {}) {
     ensureProductLayout(base);
     const candidateId = input.candidate_id === undefined ? `cand-${randomUUID()}` : id(input.candidate_id, "candidate_id");
     if (candidateRecords(base).some(path => readJson(path).candidate_id === candidateId)) fail(`candidate_id 已存在: ${candidateId}`, "CANDIDATE_EXISTS_CONFLICT");
-    return writePendingCandidate(base, { candidateId, textContent, itemScope, source, actor });
+    return writePendingCandidate(base, { candidateId, textContent, itemScope, source, actor, kind: input.kind || null });
   });
 }
 
@@ -271,7 +272,7 @@ export function distillEventCandidate(root, input, apply) {
     const existing = check(base);
     if (existing) return existing;
     ensureProductLayout(base);
-    writePendingCandidate(base, { candidateId, textContent, itemScope, source, actor: "event-distill" });
+    writePendingCandidate(base, { candidateId, textContent, itemScope, source, actor: "event-distill", kind: input.kind || null });
     return { action: "created" };
   });
 }
@@ -302,6 +303,7 @@ export function listCandidates(root, options = {}) {
     }
     records.set(candidate.candidate_id, {
       candidate_id: candidate.candidate_id, state: candidate.state, review_status: status,
+      kind: candidate.kind || null,
       primary_domain: candidate.primary_domain, domains: [...(candidate.domains || [])], scope: candidate.scope,
       summary: candidate.content ? candidate.content.replace(/\s+/g, " ").slice(0, 160) : null,
       source_ref: sourceRef, created_at: candidate.created_at, updated_at: candidate.updated_at || candidate.created_at,

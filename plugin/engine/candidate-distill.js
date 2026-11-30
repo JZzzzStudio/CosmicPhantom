@@ -23,13 +23,13 @@ function userText(value) {
   return wrapped ? wrapped[1].trim() : raw;
 }
 
-function parseExplicitIntent(value) {
+export function parseExplicitIntent(value) {
   const text = userText(value);
   if (!text) return { ok: false, reason: "empty" };
 
   const patterns = [
     { kind: "preference", re: /^(?:请)?(?:我的)?偏好\s*(?:是|为|[:：])\s*([\s\S]+)$/u },
-    { kind: "rule", re: /^(?:请)?(?:禁止|一律)\s*[:：]?\s*([\s\S]+)$/u },
+    { kind: "rule", re: /^(?:请)?((?:禁止|一律)\s*[:：]?\s*[\s\S]+)$/u },
     { kind: "decision", re: /^(?:请)?(?:改成|改为)\s*[:：]?\s*([\s\S]+)$/u },
     { kind: "decision", re: /^(?:我(?:们)?\s*)?(?:决定|拍板|约定)\s*[:：]\s*([\s\S]+)$/u },
     { kind: "decision", re: /^(?:请)?(?:记住|记一下|长期记住)\s*[:：]?\s*([\s\S]+)$/u },
