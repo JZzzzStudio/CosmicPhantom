@@ -27,15 +27,20 @@ CP is under active development. The generic plugin and the three-domain memory l
 Requirements: Node.js 22.5 or newer and Git.
 
 ```bash
-git clone https://github.com/JZzzzStudio/CosmicPhantom.git
-cd CosmicPhantom
-npm install
+git clone https://github.com/JZzzzStudio/cosmic-phantom.git
+cd cosmic-phantom
+npm run demo:memory
+```
+
+The demo uses synthetic data and offline keyword retrieval, installs no third-party dependencies, and removes its temporary instance. See the [walkthrough](docs/FIRST-MEMORY.md) for individual commands or the [configuration guide](docs/AGENT-CONFIG.md) to connect an existing instance.
+
+Engine checkout self-check:
+
+```bash
 node --experimental-sqlite memory-cli.js verify --root .
 ```
 
-This checks the engine checkout. Run `npm run demo:memory` for an offline walkthrough of reviewing, retrieving, and correcting one preference in a temporary instance. See the [walkthrough](docs/FIRST-MEMORY.md) for individual commands or the [configuration guide](docs/AGENT-CONFIG.md) to connect an existing instance.
-
-Local vector retrieval is optional. Without its model or runtime, CP should report and use its lexical fallback. See [the plugin package guide](docs/PLUGIN-PACKAGE.md) before packaging the generic plugin.
+Local vector retrieval is optional. Install the optional runtime before fetching or building a model; without it, CP reports and uses its lexical fallback. See [the plugin package guide](docs/PLUGIN-PACKAGE.md) before packaging the generic plugin.
 
 ## Memory lifecycle
 
@@ -73,6 +78,28 @@ Use the separate `domains activate` command when the user’s original request e
 domains activate --content "Use tables for weekly reports" --domain preference --scope global --source-ref 'manual:weekly-report' --preview
 domains activate --content "Use tables for weekly reports" --domain preference --scope global --source-ref 'manual:weekly-report' --preview-hash <hash> --user-confirmed --actor <id>
 ```
+
+## Private instances
+
+Public checkouts do not require a GitHub identity. To bind an instance to a private repository, enable `.cp/private.json` in the instance root and sign a local grant:
+
+```bash
+node --experimental-sqlite memory-cli.js auth login --repo <owner/repo> --owner <github-id> --agent <agent-id> --root <CP_ROOT>
+```
+
+Login checks that the current GitHub identity can push to that private repository, then issues a local grant bound to the machine, agent, and an expiry window. Write commands, MCP write tools, and data sync verify the grant first. A different agent, a different machine, an expired grant, or any sync attempt must re-verify. Unauthenticated access is read-only. Use `auth status` to inspect and `auth logout` to revoke. The marker is off by default.
+
+The grant stops unauthenticated agents from writing; it does not defend against the local OS user.
+
+## Current limitations
+
+- Event identity, source replacement, complete privacy deletion, and cross-scope protection are still being hardened; this is not presented as production-complete.
+- Private-instance authorization is opt-in and off by default; offline writes only last for the grant's validity window.
+- Local vector retrieval is optional; compare it with the lexical baseline on a frozen set before claiming a gain.
+- Migration preserves entities, provenance, and rollback records; it is not a line-by-line review of every migrated card.
+- Recall, end-to-end answer accuracy, and reader headroom are different metrics and must not be conflated.
+- A single-user local system is not a multi-tenant permission system; `scope` is a content scope, not an account permission.
+- Relationship graphs and topic trees are derived navigation, may lag the active card set, and do not generate answers by default.
 
 ## Documentation
 

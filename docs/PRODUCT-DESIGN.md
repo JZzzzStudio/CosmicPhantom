@@ -202,4 +202,6 @@ These are product acceptance criteria. They are not a claim that every host adap
 
 The repository contains the event ledger, candidate approval and correction flows, three-domain retrieval, and a generic plugin package. The [offline walkthrough](FIRST-MEMORY.md) exercises a normalized event, an inactive three-domain candidate, approval, default search, source lookup, and correction from a clean instance. Existing instance data is migrated only through explicit commands.
 
+Private-instance write authorization is an opt-in boundary: `.cp/private.json` plus a local grant bound to machine, agent, and expiry. Public checkouts do not require a GitHub identity. A private instance verifies the current GitHub identity and push permission at login and again before data sync; unauthenticated writes are refused. No private marker or grant ships in the repository.
+
 The remaining work is integration hardening and evidence gathering around the contract above, not a change to the product identity. Host-specific adapters, distribution environments, and historical migration belong in separate follow-up work and must not redefine CP.

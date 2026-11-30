@@ -49,13 +49,18 @@ CP 的边界也很明确：它不是云端多租户平台，不把在线 LLM 摘
 前提：Node.js 22.5+、Git。GPU 不是必需条件；没有本地向量模型时仍可使用词法检索。
 
 ```bash
-git clone https://github.com/JZzzzStudio/CosmicPhantom.git CosmicPhantom
-cd CosmicPhantom
-npm install
-node --experimental-sqlite memory-cli.js verify --root .
+git clone https://github.com/JZzzzStudio/cosmic-phantom.git
+cd cosmic-phantom
+npm run demo:memory
 ```
 
-这是代码仓的自检。想从空实例体验「确认一条偏好，下次找回来，纠正后只用新版」，运行 `npm run demo:memory`。演示只用合成数据和离线关键词检索，结束后清理临时实例。逐步命令见[首条记忆演示](docs/FIRST-MEMORY.md)。
+演示只用合成数据和离线关键词检索，不安装第三方依赖，结束后清理临时实例。逐步命令见[首条记忆演示](docs/FIRST-MEMORY.md)。
+
+代码仓自检：
+
+```bash
+node --experimental-sqlite memory-cli.js verify --root .
+```
 
 要使用已有实例，应按部署环境配置数据根和来源，再执行：
 
@@ -64,9 +69,10 @@ node --experimental-sqlite memory-cli.js verify --root <CP_ROOT>
 node resume-context.js fingerprint --root <CP_ROOT>
 ```
 
-需要本地语义检索时，再准备模型和向量库：
+需要本地语义检索时，先安装可选运行时，再准备模型和向量库：
 
 ```bash
+npm install
 node embed.js fetch --root <CP_ROOT>
 node embed.js build --root <CP_ROOT>
 ```
@@ -165,6 +171,20 @@ CP 不绑定任何主流 Agent，属于通用型 Agent 插件。任何接入端�
 + verify 不把失效机制报成正常
 ```
 
+## 🔒 隐私与私有实例
+
+公开仓只含代码、文档、合成样例和脱敏验收数字，不含个人会话、实例数据库或凭据。
+
+CP 默认是公开实例，不要求 GitHub 身份。需要把某个实例标记为私有仓库对应的写入域时，在实例根启用 `.cp/private.json`：
+
+```bash
+node --experimental-sqlite memory-cli.js auth login --repo <owner/repo> --owner <github-id> --agent <agent-id> --root <CP_ROOT>
+```
+
+登录会在线核对当前 GitHub 身份对该私有仓有推送权限，并签发绑定机器、Agent 和有效期的本机票据。之后写命令、MCP 写工具和数据同步都会先核验票据；换 Agent、换机器、票据过期或任何同步前都要重验。未认证时只读。`auth status` 查看状态，`auth logout` 撤销。默认不启用私有标记。
+
+票据防的是未认证 Agent 写入，不防本机操作系统用户。
+
 ## 🔧 常用命令
 
 ```bash
@@ -242,10 +262,12 @@ node --experimental-sqlite memory-cli.js domains activate --content "立即写�
 ## ⚠️ 当前限制
 
 - 事件身份、来源替换、完整隐私删除和跨作用域保护仍在持续硬化，不宣称已经达到生产级完备。
+- 私有实例授权是可选开关，默认关闭；启用后离线写入只在票据有效期内成立。
 - 本地向量检索是可选增强层，当前质量必须用固定题集与词法基线同集比较。
+- 三域迁移保证实体搬移、来源和回滚记录，不等于逐卡正文复核。
 - 召回率、端到端答对率和读者上限不是同一个指标，不能混用。
 - 单人本地系统不等于多租户权限系统；`scope` 是内容作用域，不是账号权限。
-- 关系图默认不参与答案生成，避免弱关联扩散为噪声。
+- 关系图和主题树是派生导航，可能滞后于当前活跃卡，默认不参与答案生成。
 
 ## 📚 继续阅读
 
