@@ -34,6 +34,8 @@ import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loadCurrentState, updateCurrentState } from "../../current-state.js";
+let domainStore = null;
+try { domainStore = await import("../../memory-domains.js"); } catch {}
 
 const ENGINE_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 // 双向链接层（P0 只读工具）：直接复用 link-graph.js 原语。
@@ -140,21 +142,66 @@ function storeMemory(params) {
   return candidateCli(args, "候选写入失败");
 }
 
+function isDomainCandidate(id) {
+  return Boolean(domainStore && domainStore.hasDomainCandidate(ROOT, id));
+}
+function callDomainCandidate(args) {
+  const r = callCli(["domains", "candidate", ...args]);
+  if (!r.ok) return { ok: false, error: r.err || "候选操作失败" };
+  try { return { ok: true, data: JSON.parse(r.out), raw: r.out }; } catch { return { ok: false, error: "候选输出不是 JSON" }; }
+}
+function domainConfirmationRequired() {
+  return text(JSON.stringify({ ok: false, code: "USER_CONFIRMATION_REQUIRED", error: "三域候选的写操作需要显式 userConfirmed=true" }), true);
+}
+function domainAggregate(results) {
+  return text(JSON.stringify({ ok: results.every((item) => item.ok !== false), results }, null, 2), results.some((item) => item.ok === false));
+}
+function candidateJson(args, invalidMessage) {
+  const r = callCli(["candidate", ...args]);
+  if (!r.ok) return { ok: false, error: r.err || invalidMessage };
+  try { return JSON.parse(r.out); } catch { return { ok: false, error: invalidMessage }; }
+}
+
+function domainCandidates(status) {
+  if (!domainStore) return [];
+  try { return domainStore.listCandidates(ROOT, status ? { review_status: status } : {}); } catch { return []; }
+}
+
 function listCandidatesTool(params) {
   const args = ["list"];
   if (["candidate", "confirmed", "rejected", "conflict"].includes(params.state)) args.push("--state", params.state);
-  return candidateCli(args, "候选列表读取失败");
+  const legacy = candidateJson(args, "候选列表读取失败");
+  const legacyItems = (legacy.items || legacy.candidates || []).map((item) => ({ lane: "legacy", ...item }));
+  const domainItems = domainCandidates(params.state === "candidate" ? "pending" : undefined).map((item) => ({ lane: "domain", ...item }));
+  const items = [...legacyItems, ...domainItems];
+  return text(JSON.stringify({ ok: true, count: items.length, lanes: { legacy: legacyItems.length, domain: domainItems.length }, items }, null, 2));
+}
+
+function reviewCandidatesTool(params) {
+  const status = params.status || "pending";
+  const args = ["review", "--status", status];
+  const legacy = candidateJson(args, "候选审阅列表读取失败");
+  const legacyItems = (legacy.items || []).map((item) => ({ lane: "legacy", ...item }));
+  const domainItems = domainCandidates(status).map((item) => ({ lane: "domain", ...item }));
+  const items = [...legacyItems, ...domainItems];
+  return text(JSON.stringify({ ok: true, count: items.length, lanes: { legacy: legacyItems.length, domain: domainItems.length }, items }, null, 2));
 }
 
 function editCandidateTool(params) {
   const id = String(params.candidateId || "").trim();
   const content = String(params.content || "").trim();
   if (!id || !content) return text("candidateId 和 content 不能为空", true);
-  const args = ["edit", id, content];
-  if (params.actor) {
-    if (/[\r\n]/.test(String(params.actor))) return text("actor 不得包含换行", true);
-    args.push("--actor", String(params.actor));
+  const actor = params.actor == null ? null : String(params.actor);
+  if (actor && /[\r\n]/.test(actor)) return text("actor 不得包含换行", true);
+  if (isDomainCandidate(id)) {
+    if (params.userConfirmed !== true) return domainConfirmationRequired();
+    const args = ["edit", "--id", id, "--content", content, "--user-confirmed"];
+    if (actor) args.push("--actor", actor);
+    const r = callDomainCandidate(args);
+    return r.ok ? text(JSON.stringify(r.data, null, 2)) : text(r.error, true);
   }
+  const args = ["edit", id, content];
+  if (actor) args.push("--actor", actor);
   return candidateCli(args, "候选修改失败");
 }
 
@@ -170,6 +217,20 @@ function confirmCandidatesTool(params) {
   if (!actor) return text("actor 非法：不能为空、不能包含换行且不超过 120 字符", true);
   if (params.all === true && ids.length) return text("candidateIds 与 all=true 不可并用", true);
   if (params.all !== true && !ids.length) return text("candidateIds 不能为空，或显式传 all=true", true);
+  const domainIds = ids.filter(isDomainCandidate);
+  const legacyIds = ids.filter((id) => !isDomainCandidate(id));
+  if (domainIds.length) {
+    if (params.all === true) return text("三域候选不支持 all=true，请显式给出候选 ID", true);
+    if (params.userConfirmed !== true) return domainConfirmationRequired();
+    if (typeof params.previewHash !== "string" || !/^[a-f0-9]{64}$/i.test(params.previewHash)) return text("三域候选确认需要 64 位 previewHash", true);
+    const results = domainIds.map((id) => {
+      const r = callDomainCandidate(["confirm", "--id", id, "--preview-hash", params.previewHash, "--actor", actor, "--user-confirmed"]);
+      return { id, ok: r.ok, ...(r.ok ? r.data : { error: r.error }) };
+    });
+    if (!legacyIds.length) return domainAggregate(results);
+    const legacy = candidateCli(["confirm", ...legacyIds, "--actor", actor, "--preview-hash", params.previewHash], "候选确认失败");
+    return text(JSON.stringify({ ok: results.every((item) => item.ok !== false), domain: results, legacy: legacy.content[0].text }, null, 2), results.some((item) => item.ok === false));
+  }
   const args = ["confirm", ...(params.all === true ? ["--all"] : ids), "--actor", actor];
   if (params.previewHash !== undefined) {
     if (typeof params.previewHash !== "string" || !/^[a-f0-9]{64}$/i.test(params.previewHash)) return text("previewHash 必须是预览返回的 64 位十六进制指纹", true);
@@ -183,17 +244,35 @@ function rejectCandidatesTool(params) {
   const actor = candidateActor(params.actor);
   if (!actor) return text("actor 非法：不能为空、不能包含换行且不超过 120 字符", true);
   if (!ids.length) return text("candidateIds 不能为空", true);
+  const domainIds = ids.filter(isDomainCandidate);
+  const legacyIds = ids.filter((id) => !isDomainCandidate(id));
+  if (domainIds.length) {
+    if (params.userConfirmed !== true) return domainConfirmationRequired();
+    const results = domainIds.map((id) => {
+      const args = ["reject", "--id", id, "--actor", actor, "--user-confirmed"];
+      if (params.reason) args.push("--reason", String(params.reason));
+      const r = callDomainCandidate(args);
+      return { id, ok: r.ok, ...(r.ok ? r.data : { error: r.error }) };
+    });
+    if (!legacyIds.length) return domainAggregate(results);
+    const legacy = candidateCli(["reject", ...legacyIds, "--actor", actor], "候选拒绝失败");
+    return text(JSON.stringify({ ok: results.every((item) => item.ok !== false), domain: results, legacy: legacy.content[0].text }, null, 2), results.some((item) => item.ok === false));
+  }
   return candidateCli(["reject", ...ids, "--actor", actor], "候选拒绝失败");
-}
-
-function reviewCandidatesTool(params) {
-  const args = ["review", "--status", params.status || "pending"];
-  return candidateCli(args, "候选审阅列表读取失败");
 }
 
 function candidateSourceTool(params) {
   const id = String(params.candidateId || "").trim();
   if (!id) return text("candidateId 不能为空", true);
+  if (isDomainCandidate(id)) {
+    const args = ["source", "--id", id];
+    if (params.expand === true) {
+      args.push("--expand");
+      if (params.bytes !== undefined) args.push("--bytes", String(params.bytes));
+    }
+    const r = callDomainCandidate(args);
+    return r.ok ? text(JSON.stringify(r.data, null, 2)) : text(r.error, true);
+  }
   const args = ["source", id];
   if (params.expand === true) {
     args.push("--expand");
@@ -207,12 +286,31 @@ function reviewStatusTool(params, action) {
   const actor = candidateActor(params.actor);
   if (!actor) return text("actor 非法：不能为空、不能包含换行且不超过 120 字符", true);
   if (!ids.length) return text("candidateIds 不能为空", true);
-  return candidateCli([action, ...ids, "--actor", actor], `候选${action === "defer" ? "暂缓" : "恢复"}失败`);
+  const domainIds = ids.filter(isDomainCandidate);
+  const legacyIds = ids.filter((id) => !isDomainCandidate(id));
+  if (domainIds.length) {
+    if (params.userConfirmed !== true) return domainConfirmationRequired();
+    const results = domainIds.map((id) => {
+      const r = callDomainCandidate([action, "--id", id, "--actor", actor, "--user-confirmed"]);
+      return { id, ok: r.ok, ...(r.ok ? r.data : { error: r.error }) };
+    });
+    if (!legacyIds.length) return domainAggregate(results);
+    const legacy = candidateCli([action, ...legacyIds, "--actor", actor], "候选审阅失败");
+    return text(JSON.stringify({ ok: results.every((item) => item.ok !== false), domain: results, legacy: legacy.content[0].text }, null, 2), results.some((item) => item.ok === false));
+  }
+  return candidateCli([action, ...ids, "--actor", actor], "候选审阅失败");
 }
 
 function previewCandidateConfirmationTool(params) {
   const ids = Array.isArray(params.candidateIds) ? params.candidateIds.map(String).filter(Boolean) : [];
   if (!ids.length) return text("candidateIds 不能为空", true);
+  const domainIds = ids.filter(isDomainCandidate);
+  const legacyIds = ids.filter((id) => !isDomainCandidate(id));
+  if (domainIds.length) {
+    if (legacyIds.length) return text("同一批不能混合旧候选与三域候选", true);
+    const r = callDomainCandidate(["preview", "--ids", domainIds.join(",")]);
+    return r.ok ? text(JSON.stringify(r.data, null, 2)) : text(r.error, true);
+  }
   return candidateCli(["preview", ...ids], "候选确认预检失败");
 }
 
@@ -234,19 +332,32 @@ function logTurn(params) {
 
 function listMemories(params) {
   if (params.scope !== undefined && !["global", "workspace"].includes(params.scope)) return text("scope 非法", true);
-  // 月度分桶（2026-09-01）：枚举改条目级（桶条目+遗留单卡通吃），file 字段 = 虚拟路径（桶文件#id）
   const entries = visibleLegacyEntries(ROOT, listMemoryEntries(MEM_DIR));
-  const items = [];
+  const legacyItems = [];
   for (const e of entries) {
     const meta = e.meta || {};
     if (params.scope && meta.scope !== params.scope) continue;
-    // Default list is an active-memory surface. Legacy pending/past cards remain
-    // auditable only when the caller explicitly requests their status.
     if (!params.status && meta.status !== "🟢当前") continue;
     if (params.status && meta.status !== params.status) continue;
-    items.push({ file: e.virtualPath, id: e.id, status: meta.status, scope: meta.scope, type: meta.type, title: meta.title, created: meta.created, candidate_id: meta.candidateId, candidate_source_ref: meta.candidateSourceRef, confirmed_by: meta.confirmedBy, confirmed_at: meta.confirmedAt, size: Buffer.byteLength(e.raw) });
+    legacyItems.push({
+      lane: "legacy", file: e.virtualPath, id: e.id, status: meta.status, scope: meta.scope,
+      type: meta.type, title: meta.title, created: meta.created, candidate_id: meta.candidateId,
+      candidate_source_ref: meta.candidateSourceRef, confirmed_by: meta.confirmedBy, confirmed_at: meta.confirmedAt,
+      size: Buffer.byteLength(e.raw),
+    });
   }
-  return text(JSON.stringify({ count: items.length, items }, null, 2));
+  let domainItems = [];
+  if (domainStore) {
+    try {
+      domainItems = domainStore.listMemorySummaries(ROOT, {
+        scope: params.scope, domain: params.domain, cross_domain: params.cross_domain === true,
+      }).map((item) => ({ lane: "domain", ...item }));
+    } catch (error) {
+      return text(JSON.stringify({ ok: false, code: error.code || "DOMAIN_LIST_FAILED", error: String(error.message || error) }), true);
+    }
+  }
+  const items = [...legacyItems, ...domainItems];
+  return text(JSON.stringify({ count: items.length, lanes: { legacy: legacyItems.length, domain: domainItems.length }, items }, null, 2));
 }
 
 function verifyMemory() {
@@ -351,14 +462,14 @@ const TOOLS = [
   { name: "list_candidates", description: "列出提纯候选；不读取原始事件正文", inputSchema: { type: "object", properties: { state: { type: "string", enum: ["candidate", "confirmed", "rejected", "conflict"] } } } },
   { name: "review_candidates", description: "按审阅状态列出候选摘要；默认只列待审，不读取原始事件正文", inputSchema: { type: "object", properties: { status: { type: "string", enum: ["pending", "deferred", "confirmed", "rejected", "conflict", "all"] } } } },
   { name: "candidate_source", description: "读取候选的来源摘要；只有显式 expand=true 才返回受字节预算限制的事件流", inputSchema: { type: "object", properties: { candidateId: { type: "string" }, expand: { type: "boolean" }, bytes: { type: "integer", minimum: 2000, maximum: 8000 } }, required: ["candidateId"] } },
-  { name: "edit_candidate", description: "修改候选正文；原始 sourceRef 不可覆盖，修改后仍需确认", inputSchema: { type: "object", properties: { candidateId: { type: "string" }, content: { type: "string" }, actor: { type: "string" } }, required: ["candidateId", "content"] } },
-  { name: "defer_candidates", description: "暂缓候选审阅；不会激活候选", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 }, actor: { type: "string" } }, required: ["candidateIds"] } },
-  { name: "resume_candidates", description: "恢复暂缓候选为待审；不会激活候选", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 }, actor: { type: "string" } }, required: ["candidateIds"] } },
+  { name: "edit_candidate", description: "修改候选正文；原始 sourceRef 不可覆盖，修改后仍需确认", inputSchema: { type: "object", properties: { candidateId: { type: "string" }, content: { type: "string" }, actor: { type: "string" }, userConfirmed: { type: "boolean", description: "三域候选写操作必须显式传 true" } }, required: ["candidateId", "content"] } },
+  { name: "defer_candidates", description: "暂缓候选审阅；不会激活候选", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 }, actor: { type: "string" }, userConfirmed: { type: "boolean", description: "三域候选写操作必须显式传 true" } }, required: ["candidateIds"] } },
+  { name: "resume_candidates", description: "恢复暂缓候选为待审；不会激活候选", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 }, actor: { type: "string" }, userConfirmed: { type: "boolean", description: "三域候选写操作必须显式传 true" } }, required: ["candidateIds"] } },
   { name: "preview_candidate_confirmation", description: "对候选集合做完整确认预检并返回预览指纹；不激活候选", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 } }, required: ["candidateIds"] } },
-  { name: "confirm_candidates", description: "显式确认候选并批量物化为活跃记忆；推荐先预览，再传 previewHash，预览失效时整批拒绝", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 }, all: { type: "boolean" }, previewHash: { type: "string", description: "preview_candidate_confirmation 返回的指纹；传入后启用严格预检" }, actor: { type: "string" } } } },
-  { name: "reject_candidates", description: "拒绝候选但保留候选和历史记录", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 }, actor: { type: "string" } }, required: ["candidateIds"] } },
+  { name: "confirm_candidates", description: "显式确认候选并批量物化为活跃记忆；推荐先预览，再传 previewHash，预览失效时整批拒绝", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 }, all: { type: "boolean" }, previewHash: { type: "string", description: "preview_candidate_confirmation 返回的指纹；传入后启用严格预检" }, actor: { type: "string" }, userConfirmed: { type: "boolean", description: "三域候选写操作必须显式传 true" } } } },
+  { name: "reject_candidates", description: "拒绝候选但保留候选和历史记录", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 }, actor: { type: "string" }, userConfirmed: { type: "boolean", description: "三域候选写操作必须显式传 true" } }, required: ["candidateIds"] } },
   { name: "log_turn", description: "写强制入口：从 transcript 派生 daily 条目（幂等）", inputSchema: { type: "object", properties: { transcript: { type: "string" }, session: { type: "string" } }, required: ["transcript"] } },
-  { name: "list_memories", description: "枚举记忆条目（可过滤 scope/status）", inputSchema: { type: "object", properties: { scope: { type: "string", enum: ["global", "workspace"] }, status: { type: "string", enum: VALID_STATUS } } } },
+  { name: "list_memories", description: "枚举旧 lane 与三域活跃记忆；默认常驻 project(workspace)+preference(global)", inputSchema: { type: "object", properties: { scope: { type: "string", enum: ["global", "workspace"] }, status: { type: "string", enum: VALID_STATUS }, domain: { type: "string", enum: ["project", "preference", "knowledge"] }, cross_domain: { type: "boolean" } } } },
   { name: "verify_memory", description: "全库审计报告（噪音率/索引一致性/待修条目）", inputSchema: { type: "object", properties: {} } },
   { name: "get_current_state", description: "读取跨窗口接力状态（目标/进度/决定/阻塞/下一步）", inputSchema: { type: "object", properties: {} } },
   { name: "get_recovery_context", description: "读取低 Token 回复规则与当前状态恢复胶囊", inputSchema: { type: "object", properties: {} } },

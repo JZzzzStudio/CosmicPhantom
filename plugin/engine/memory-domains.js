@@ -277,6 +277,39 @@ export function distillEventCandidate(root, input, apply) {
   });
 }
 
+export function listMemorySummaries(root, options = {}) {
+  const requested = options.domain === undefined || options.domain === null || options.domain === "" ? null : domain(options.domain);
+  const crossDomain = options.cross_domain === true || options.crossDomain === true;
+  if (requested && crossDomain) fail("domain 与 cross_domain 不能同时指定", "INVALID_ARGS");
+  const itemScope = options.scope ? scope(options.scope) : null;
+  const allows = sourceVisibility(root);
+  const rows = [];
+  for (const filePath of entityFiles(root)) {
+    const entity = readJson(filePath), version = currentVersion(entity);
+    if (!version || version.state !== "active") continue;
+    if (itemScope && entity.scope !== itemScope) continue;
+    if (requested && entity.primary_domain !== requested) continue;
+    const resident = (entity.primary_domain === "project" && entity.scope === "workspace") ||
+      (entity.primary_domain === "preference" && entity.scope === "global");
+    if (!requested && !crossDomain && !resident) continue;
+    if (!entitySourceVisible(allows, entity)) continue;
+    rows.push({
+      entity_id: entity.entity_id,
+      memory_id: version.memory_id,
+      domain: entity.primary_domain,
+      domains: [...(entity.domains || [])],
+      scope: entity.scope,
+      state: version.state,
+      version: version.version,
+      summary: String(version.content || "").replace(/\s+/g, " ").slice(0, 160),
+      source_ref: entity.source?.source_ref || null,
+      created_at: entity.created_at,
+      updated_at: entity.updated_at,
+    });
+  }
+  return rows.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || a.entity_id.localeCompare(b.entity_id));
+}
+
 export function listCandidates(root, options = {}) {
   const requested = options.review_status;
   if (requested !== undefined && requested !== "all" && !REVIEW_STATUSES.includes(requested)) fail("review_status 不支持: " + requested, "REVIEW_STATUS_INVALID");
