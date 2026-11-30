@@ -526,7 +526,13 @@ function originalEventRef(entity) {
 }
 
 function entitySourceVisible(allows, entity) {
-  return sourcesVisible(allows, entity.scope, entity.source?.source_ref, entity.source?.legacy_source, entity.source?.legacy_candidate_source_ref);
+  const precise = entity.source?.source_ref;
+  // A standard event anchor is the authoritative source. A historical date-only
+  // label must not keep hiding a card after its exact origin has been backfilled.
+  if (typeof precise === "string" && /^events\.db:cp-evt-v2:[a-f0-9]{32}$/i.test(precise)) {
+    return allows(precise, entity.scope);
+  }
+  return sourcesVisible(allows, entity.scope, precise, entity.source?.legacy_source, entity.source?.legacy_candidate_source_ref);
 }
 
 function assertEntitySourceVisible(root, entity) {
