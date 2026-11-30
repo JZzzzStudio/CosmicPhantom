@@ -363,9 +363,10 @@ function insertMigrationEvent(db, payload) {
 function ensureAliases(db) {
   db.exec("CREATE TABLE IF NOT EXISTS migration_aliases (legacy_id TEXT PRIMARY KEY, memory_id TEXT NOT NULL, entity_id TEXT NOT NULL, created_at TEXT NOT NULL)");
 }
-function rekeyFeedback(db, legacyId, memoryId) {
-  try { const result = db.prepare("UPDATE memory_feedback SET memory_id = ? WHERE memory_id = ?").run(memoryId, legacyId); return Number(result.changes || 0); }
-  catch { return 0; }
+function rekeyFeedback() {
+  // Append-only: feedback rows keep their original memory_id. Queries resolve
+  // migration_aliases instead of rewriting the evidence table.
+  return 0;
 }
 function journalAppliedSet(journalPath) {
   if (!existsSync(journalPath)) return new Map();
@@ -645,7 +646,6 @@ export async function rollbackMigration(root, options = {}) {
     for (const row of applied) {
       const entityPath = findEntityPath(source, row);
       if (entityPath && existsSync(entityPath)) { unlinkSync(entityPath); removed += 1; }
-      try { db.prepare("UPDATE memory_feedback SET memory_id = ? WHERE memory_id = ?").run(row.legacy_id, row.memory_id); feedbackRestored += 1; } catch {}
       try { db.prepare("DELETE FROM migration_aliases WHERE legacy_id = ?").run(row.legacy_id); } catch {}
       try { insertMigrationEvent(db, { action: "rollback", legacy_id: row.legacy_id, entity_id: row.entity_id, memory_id: row.memory_id, scope: "workspace" }); } catch {}
       appendJsonl(journalPath, { at: nowIso(), legacy_id: row.legacy_id, status: "rolled-back" });

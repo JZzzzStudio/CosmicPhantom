@@ -123,7 +123,8 @@ check("historical card lands archived", states.filter(state => state === "archiv
 check("applied cards leave legacy bucket", ["mig-1", "mig-2", "mig-3", "mig-4"].every(id => !fs.readFileSync(bucketPath, "utf8").includes("id: " + id)), "legacy entry still present");
 
 const again = run(["migrate", "apply", "--decisions", decisionsPath, "--backup", backupDir]);
-check("feedback marks rekey to migrated memory", (() => { const conn = new DatabaseSync(path.join(ROOT, "events.db")); try { const row = conn.prepare("SELECT memory_id FROM memory_feedback").get(); return Boolean(row && String(row.memory_id).startsWith("ent-")); } finally { conn.close(); } })(), "feedback not rekeyed");
+check("feedback row stays append-only", (() => { const conn = new DatabaseSync(path.join(ROOT, "events.db")); try { const row = conn.prepare("SELECT memory_id FROM memory_feedback").get(); return Boolean(row && row.memory_id === "mig-1"); } finally { conn.close(); } })(), "feedback row moved");
+check("migration alias maps legacy feedback id", (() => { const conn = new DatabaseSync(path.join(ROOT, "events.db")); try { const row = conn.prepare("SELECT memory_id FROM migration_aliases WHERE legacy_id = ?").get("mig-1"); return Boolean(row && String(row.memory_id).startsWith("ent-")); } finally { conn.close(); } })(), "alias missing");
 check("re-apply is idempotent", again.out?.ok === true && again.out.applied === 0 && again.out.skipped === 7, JSON.stringify({ applied: again.out?.applied, skipped: again.out?.skipped }));
 check("re-apply does not duplicate entities", entityFiles.length === 4, "entity count changed");
 
@@ -170,7 +171,7 @@ for (const domain of ["project", "preference", "knowledge"]) {
   if (fs.existsSync(dir)) for (const file of fs.readdirSync(dir)) if (file.endsWith(".json")) leftover.push(file);
 }
 check("rollback leaves no entity files", leftover.length === 0, leftover.join(","));
-check("rollback reverts feedback keys", (() => { const conn = new DatabaseSync(path.join(ROOT, "events.db")); try { const row = conn.prepare("SELECT memory_id FROM memory_feedback").get(); return Boolean(row && row.memory_id === "mig-1"); } finally { conn.close(); } })(), "feedback key not restored");
+check("rollback removes feedback alias without moving evidence", (() => { const conn = new DatabaseSync(path.join(ROOT, "events.db")); try { const alias = conn.prepare("SELECT memory_id FROM migration_aliases WHERE legacy_id = ?").get("mig-1"); const row = conn.prepare("SELECT memory_id FROM memory_feedback").get(); return !alias && Boolean(row && row.memory_id === "mig-1"); } finally { conn.close(); } })(), "alias or feedback row wrong");
 check("migration events append-only", eventsCount("SELECT COUNT(*) c FROM events WHERE session='cp-migration'") === 9, String(eventsCount("SELECT COUNT(*) c FROM events WHERE session='cp-migration'")));
 
 fs.rmSync(SB, { recursive: true, force: true });
