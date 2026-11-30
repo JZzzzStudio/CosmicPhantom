@@ -1,6 +1,8 @@
 ﻿// tests/hybrid-retrieval-test.js - BM25+向量 RRF 融合层（2026-08-13 实装）
 // 模型依赖项（onnxruntime/model.onnx）缺失时全部降级路径必须可用；
-// 真实模型 e2e 仅在模型存在时跑（缺失=环境豁免，与 watch-d18 同款处理）。
+// 真实模型 e2e（HT7）在解析到可用模型根时**必须真跑**，缺失才豁免，且豁免计入 skipped、不算通过。
+// 2026-11-30 修 F1：旧版拿沙箱根判定模型 → HT7 永久跳过；现判定与执行共用 MODEL_ROOT。
+// 显式指定模型根：CP_E2E_MODEL_ROOT=<含 embedding-db/models 的根>。
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -12,7 +14,7 @@ const NODE = process.execPath;
 const SB = fs.mkdtempSync(path.join(os.tmpdir(), "cp-hybrid-"));
 const ROOT = path.join(SB, "root");
 const MEM = path.join(ROOT, "memories");
-let pass = 0, fail = 0;
+let pass = 0, fail = 0, skipped = 0;
 
 function check(name, condition, detail = "") {
   if (condition) { pass += 1; console.log(`  [PASS] ${name}`); }
@@ -88,30 +90,47 @@ function run(script, args) {
     const j2 = JSON.parse(cli2.stdout);
     check("HT6b --bm25-only 逃生开关", j2.count === 2, JSON.stringify(j2.count));
 
-    // ---- HT7 真实模型 e2e（模型存在才跑；缺失=环境豁免）----
-    // 注意：对真源生产资产直接跑（只读 query），沙箱根无模型；
-    // 2026-08-13 曾误用沙箱根导致永远拿 error 对象（判定条件查真源、执行却指沙箱，已修）。
-    if (fs.existsSync(path.join(ROOT, "embedding-db", "models", "model.onnx"))) {
-      console.log("=== 真实模型 e2e ===");
-      const query = (text) => spawnSync(NODE, [path.join(ROOT, "embed.js"), "query", text, "--root", ROOT], { encoding: "utf8", timeout: 60000 });
-      const q1 = query("测试文本甲");
-      const q2 = query("测试文本甲");
-      const v1 = JSON.parse(q1.stdout), v2 = JSON.parse(q2.stdout);
+    // ---- HT7 真实模型 e2e ----
+    // 根因（2026-11-30 审计 F1）：旧实现拿**沙箱 ROOT** 判定 model.onnx，而沙箱只写 vocab 夹具、
+    // 永远没有模型 → HT7 在任何机器上都跳过（注释却写着"已修"）；且沙箱无 node_modules，
+    // onnxruntime-node 也解析不到。修法：判定与执行共用同一个 MODEL_ROOT，脚本用引擎仓的
+    // embed.js（能解析 onnxruntime-node），query 只读不写 store。
+    // 模型根解析顺序：CP_E2E_MODEL_ROOT（显式指定）> 引擎仓 > 本机实例。
+    const MODEL_ROOTS = [process.env.CP_E2E_MODEL_ROOT, REAL, path.join(os.homedir(), ".cosmic-phantom")].filter(Boolean);
+    const hasModel = (r) => fs.existsSync(path.join(r, "embedding-db", "models", "model.onnx"))
+      && fs.existsSync(path.join(r, "embedding-db", "models", "vocab.txt"));
+    // 独立探测：不复用下面的选择结果。只有两侧分开，才能守住"探测到有模型、执行却指错根"这类回归。
+    const modelDiscoverable = MODEL_ROOTS.some((r) => fs.existsSync(path.join(r, "embedding-db", "models", "model.onnx"))
+      && fs.existsSync(path.join(r, "embedding-db", "models", "vocab.txt")));
+    const MODEL_ROOT = MODEL_ROOTS.find(hasModel) || null;
+    let ranRealModel = false;
+    if (MODEL_ROOT) {
+      console.log(`=== 真实模型 e2e（模型根 ${MODEL_ROOT}）===`);
+      const query = (text) => spawnSync(NODE, [path.join(REAL, "embed.js"), "query", text, "--root", MODEL_ROOT], { encoding: "utf8", timeout: 120000 });
+      const vec = (r) => { try { return JSON.parse(r.stdout); } catch { return { error: String(r.stderr || r.stdout || "无输出").slice(0, 200) }; } };
+      const v1 = vec(query("测试文本甲"));
+      const v2 = vec(query("测试文本甲"));
       const dot = (v1.vector || []).reduce((s, x, i) => s + x * (v2.vector || [])[i], 0);
-      check("HT7a 同文本嵌入可复现（dot≈1）", v1.vector && v1.dim === 512 && dot > 0.99, `dim=${v1.dim} dot=${dot}`);
-      const q3 = query("完全无关的另一句话，关于外星飞船和恐龙化石");
-      const v3 = JSON.parse(q3.stdout);
+      check("HT7a 同文本嵌入可复现（dot≈1）", Array.isArray(v1.vector) && v1.dim === 512 && dot > 0.99, `dim=${v1.dim} dot=${dot} err=${v1.error || v2.error || ""}`);
+      const v3 = vec(query("完全无关的另一句话，关于外星飞船和恐龙化石"));
       const dot2 = (v1.vector || []).reduce((s, x, i) => s + x * (v3.vector || [])[i], 0);
-      check("HT7b 无关文本相似度显著更低", dot2 < dot - 0.1, `dot同=${dot} dot异=${dot2}`);
+      check("HT7b 无关文本相似度显著更低", Array.isArray(v3.vector) && dot2 < dot - 0.1, `dot同=${dot} dot异=${dot2} err=${v3.error || ""}`);
+      ranRealModel = Array.isArray(v1.vector) && Array.isArray(v3.vector);
     } else {
-      console.log("  [SKIP] HT7 真实模型 e2e —— model.onnx 缺失（环境豁免；ModelScope 下载就位后自动启用）");
+      skipped += 2;
+      console.log(`  [SKIP] HT7a/HT7b 真实模型 e2e —— 已查 ${MODEL_ROOTS.length} 个根均无 model.onnx+vocab.txt（环境豁免，**不计通过**）`);
+      for (const r of MODEL_ROOTS) console.log(`         · ${r}`);
     }
+    // 防永久跳过回归：本机探测到可用模型却没真跑 = 判定根与执行根分叉（F1 原病灶），必须红。
+    // 无模型的机器上本条恒满足，但 skipped 计数会把豁免显式暴露在汇总行里。
+    check("HT7c 本机有模型时 HT7 必须真跑（防永久跳过）", !modelDiscoverable || ranRealModel,
+      `探测到有模型=${modelDiscoverable} 选定根=${MODEL_ROOT} 实跑=${ranRealModel}`);
   } catch (e) {
     check("HT0 测试执行无异常", false, String(e && e.stack || e).slice(0, 400));
   } finally {
     fs.rmSync(SB, { recursive: true, force: true });
     check("HT8 沙箱已清理", !fs.existsSync(SB), SB);
-    console.log(`\n===== hybrid-retrieval-test: ${pass} passed / ${fail} failed =====`);
+    console.log(`\n===== hybrid-retrieval-test: ${pass} passed / ${fail} failed / ${skipped} skipped =====`);
     process.exit(fail ? 1 : 0);
   }
 })();
