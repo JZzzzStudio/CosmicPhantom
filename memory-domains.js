@@ -654,6 +654,34 @@ function matches(query, body) {
   return tokens.length > 0 && tokens.every(token => textValue.includes(token));
 }
 
+export function listConflicts(root, options = {}) {
+  const requested = options.domain === undefined || options.domain === null || options.domain === "" ? null : domain(options.domain);
+  const itemScope = options.scope ? scope(options.scope) : null;
+  const allows = sourceVisibility(root);
+  const groups = new Map();
+  for (const filePath of entityFiles(root)) {
+    const entity = readJson(filePath), version = currentVersion(entity);
+    if (!version || version.state !== "active") continue;
+    if (requested && entity.primary_domain !== requested) continue;
+    if (itemScope && entity.scope !== itemScope) continue;
+    if (!entitySourceVisible(allows, entity)) continue;
+    const ref = entity.source?.source_ref;
+    if (!ref) continue;
+    const key = entity.scope + "|" + ref;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({
+      entity_id: entity.entity_id, memory_id: version.memory_id,
+      primary_domain: entity.primary_domain, scope: entity.scope,
+      content_sha256: version.content_sha256 || sha256(version.content || ""),
+      summary: String(version.content || "").replace(/\s+/g, " ").slice(0, 160),
+    });
+  }
+  const conflicts = [...groups.entries()]
+    .filter(([, items]) => new Set(items.map((item) => item.content_sha256)).size > 1)
+    .map(([key, items]) => ({ source_ref: key.split("|").slice(1).join("|"), items }));
+  return { ok: true, count: conflicts.length, groups: conflicts };
+}
+
 export function searchMemories(root, options = {}) {
   const crossDomain = options.cross_domain === true;
   const requested = options.domain === undefined || options.domain === null ? null : domain(options.domain);
@@ -756,6 +784,25 @@ export function reverifyCorrection(root, memoryId) {
   // The read-only check does not acquire the write lock. Detect a concurrent correction.
   if (locateEntity(root, memoryId).entity.current_memory_id !== memoryId) fail("验证期间当前卡已变更", "MEMORY_VERSION_STALE");
   return result;
+}
+
+export function archiveMemory(root, options = {}) {
+  const actor = authorized(options, "记忆归档");
+  return withWriteLock(root, (base) => {
+    const located = locateEntity(base, options.memory_id), entity = located.entity;
+    assertEntitySourceVisible(base, entity);
+    const current = currentVersion(entity);
+    if (current.state === "archived") return { ok: true, write_state: "unchanged", idempotent: true, memory: current, path: located.path };
+    if (current.state !== "active") fail("只有活跃版本可以归档", "MEMORY_NOT_ACTIVE");
+    const at = now();
+    const updated = {
+      ...entity, updated_at: at,
+      versions: entity.versions.map((version) => version.memory_id === current.memory_id ? { ...version, state: "archived", archived_at: at, updated_at: at } : version),
+      audit: [...entity.audit, { event: "archived", at, actor, memory_id: current.memory_id }],
+    };
+    atomicWrite(located.path, updated);
+    return { ok: true, write_state: "committed", idempotent: false, memory_id: current.memory_id, previous_state: current.state, state: "archived", path: located.path };
+  });
 }
 
 export function correctMemory(root, options = {}) {

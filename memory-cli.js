@@ -2432,6 +2432,10 @@ function cmdDomains(args = []) {
     } else if (resource === "candidate" && action === "confirm") {
       result = memoryDomains.confirmCandidate(ROOT, { candidate_id: candidateArg(args, "--id"), preview_hash: candidateArg(args, "--preview-hash"), ...options });
       result = verifyDomainWrite(result, probeQuery);
+    } else if (resource === "archive") {
+      result = memoryDomains.archiveMemory(ROOT, { memory_id: candidateArg(args, "--id"), ...options });
+    } else if (resource === "conflicts") {
+      result = memoryDomains.listConflicts(ROOT, { domain: candidateArg(args, "--domain"), scope: candidateArg(args, "--scope") });
     } else if (resource === "correct") {
       const values = domainsPositionals(args.slice(1));
       const input = { memory_id: candidateArg(args, "--id") || values[0], content: candidateArg(args, "--content") || values[1], preview_hash: candidateArg(args, "--preview-hash"), ...options };
