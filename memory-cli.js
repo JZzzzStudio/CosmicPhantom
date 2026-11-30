@@ -2382,7 +2382,10 @@ function cmdDomains(args = []) {
       const candidateContent = candidateArg(args, "--content") || domainsPositionals(tail)[0];
       result = memoryDomains.createCandidate(ROOT, { content: candidateContent, scope: candidateArg(args, "--scope"), source_ref: candidateArg(args, "--source-ref"), source_kind: candidateArg(args, "--source-kind"), ...options });
     } else if (resource === "candidate" && action === "list") {
-      result = { ok: true, candidates: memoryDomains.listCandidates(ROOT, { review_status: candidateArg(args, "--review-status") }) };
+      const candidates = memoryDomains.listCandidates(ROOT, { review_status: candidateArg(args, "--review-status"), sort: candidateArg(args, "--sort") });
+      const groups = {};
+      for (const item of candidates) { const key = item.primary_domain || "unclassified"; groups[key] = (groups[key] || 0) + 1; }
+      result = { ok: true, count: candidates.length, groups, candidates };
     } else if (resource === "memory" && action === "show") {
       result = memoryDomains.showMemoryVersion(ROOT, candidateArg(args, "--id"));
     } else if (resource === "candidate" && ["show", "source"].includes(action)) {
@@ -2404,7 +2407,15 @@ function cmdDomains(args = []) {
     } else if (resource === "candidate" && action === "reject") {
       result = memoryDomains.rejectCandidate(ROOT, { candidate_id: candidateArg(args, "--id"), reason: candidateArg(args, "--reason"), ...options });
     } else if (resource === "candidate" && action === "preview") {
-      result = memoryDomains.previewCandidate(ROOT, candidateArg(args, "--id"));
+      const ids = String(candidateArg(args, "--ids") || "").split(",").map((value) => value.trim()).filter(Boolean);
+      if (ids.length) {
+        result = { ok: true, count: ids.length, previews: ids.map((id) => {
+          try { return { id, result: memoryDomains.previewCandidate(ROOT, id) }; }
+          catch (error) { return { id, result: { ok: false, error: String(error.message || error), code: error.code || "PREVIEW_FAILED" } }; }
+        }) };
+      } else {
+        result = memoryDomains.previewCandidate(ROOT, candidateArg(args, "--id"));
+      }
     } else if (resource === "candidate" && action === "confirm") {
       result = memoryDomains.confirmCandidate(ROOT, { candidate_id: candidateArg(args, "--id"), preview_hash: candidateArg(args, "--preview-hash"), ...options });
       result = verifyDomainWrite(result, probeQuery);

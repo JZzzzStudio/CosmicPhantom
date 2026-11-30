@@ -278,22 +278,49 @@ export function distillEventCandidate(root, input, apply) {
 
 export function listCandidates(root, options = {}) {
   const requested = options.review_status;
-  if (requested !== undefined && requested !== "all" && !REVIEW_STATUSES.includes(requested)) fail(`review_status 不支持: ${requested}`, "REVIEW_STATUS_INVALID");
+  if (requested !== undefined && requested !== "all" && !REVIEW_STATUSES.includes(requested)) fail("review_status 不支持: " + requested, "REVIEW_STATUS_INVALID");
+  const sort = options.sort || "created";
+  if (!["created", "updated", "domain", "status"].includes(sort)) fail("sort 不支持: " + sort, "SORT_INVALID");
   const records = new Map();
+  const byContent = new Map();
+  const bySource = new Map();
   const allows = sourceVisibility(root);
   for (const path of candidateRecords(root)) {
     const candidate = readJson(path), status = reviewStatus(candidate);
     if (!allows(candidate.source?.source_ref, candidate.scope)) continue;
     if (requested && requested !== "all" && requested !== status) continue;
-    if (!requested && !["pending", "deferred"].includes(status)) continue;
+    if (!requested && status !== "pending") continue;
+    const hash = candidate.content_sha256 || null;
+    const sourceRef = candidate.source?.source_ref || null;
+    if (hash) {
+      if (!byContent.has(hash)) byContent.set(hash, []);
+      byContent.get(hash).push(candidate.candidate_id);
+    }
+    if (sourceRef) {
+      if (!bySource.has(sourceRef)) bySource.set(sourceRef, []);
+      bySource.get(sourceRef).push({ id: candidate.candidate_id, hash });
+    }
     records.set(candidate.candidate_id, {
       candidate_id: candidate.candidate_id, state: candidate.state, review_status: status,
       primary_domain: candidate.primary_domain, domains: [...(candidate.domains || [])], scope: candidate.scope,
       summary: candidate.content ? candidate.content.replace(/\s+/g, " ").slice(0, 160) : null,
-      source_ref: candidate.source?.source_ref || null, created_at: candidate.created_at,
+      source_ref: sourceRef, created_at: candidate.created_at, updated_at: candidate.updated_at || candidate.created_at,
+      content_sha256: hash,
     });
   }
-  return [...records.values()].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || a.candidate_id.localeCompare(b.candidate_id));
+  for (const item of records.values()) {
+    item.duplicate_of = (byContent.get(item.content_sha256) || []).filter((id) => id !== item.candidate_id);
+    item.conflict_with = (bySource.get(item.source_ref) || [])
+      .filter((other) => other.id !== item.candidate_id && other.hash !== item.content_sha256)
+      .map((other) => other.id);
+  }
+  const cmp = {
+    created: (a, b) => String(a.created_at).localeCompare(String(b.created_at)) || a.candidate_id.localeCompare(b.candidate_id),
+    updated: (a, b) => String(b.updated_at).localeCompare(String(a.updated_at)) || a.candidate_id.localeCompare(b.candidate_id),
+    domain: (a, b) => String(a.primary_domain || "unclassified").localeCompare(String(b.primary_domain || "unclassified")) || String(a.created_at).localeCompare(String(b.created_at)),
+    status: (a, b) => String(a.review_status).localeCompare(String(b.review_status)) || String(a.created_at).localeCompare(String(b.created_at)),
+  }[sort];
+  return [...records.values()].sort(cmp);
 }
 
 export function getCandidate(root, candidateId) {
