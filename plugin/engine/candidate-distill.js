@@ -242,6 +242,7 @@ export function distillEvents(root, input = {}) {
     skipped: details.filter((item) => item.action === "skip").length,
     failed: count("failed"),
     truncated: scan.truncated,
+    lastEventId: scan.rows.length ? scan.rows.at(-1).id : (options.afterId || 0),
     ...(scan.truncated && scan.rows.length ? { nextAfterId: scan.rows.at(-1).id } : {}),
     details,
     note: options.apply

@@ -27,7 +27,7 @@ function engineRoot() { return path.join(PLUGIN_ROOT, MANIFEST.engineRoot); }
 function runEngine(args) {
   const script = path.join(engineRoot(), "memory-cli.js");
   if (!fs.existsSync(script)) return { ok: false, error: "ENGINE_MISSING", message: `引擎文件缺失: ${script}` };
-  const r = spawnSync(process.execPath, ["--experimental-sqlite", script, ...args, "--root", instance], { encoding: "utf8", timeout: 120000 });
+  const r = spawnSync(process.execPath, ["--experimental-sqlite", script, ...args, "--root", instance], { encoding: "utf8", timeout: 120000, env: { ...process.env, CP_AGENT: process.env.CP_AGENT || "unknown" } });
   return { ok: r.status === 0, status: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
 }
 function ensureConfigured() {
@@ -215,8 +215,29 @@ function sync() {
     }
   }
   const ok = results.every((item) => item.ok);
-  output({ ok, action: "sync", instance, results });
-  if (!ok) process.exitCode = 1;
+  const distill = distillCandidates();
+  output({ ok, action: "sync", instance, results, distill });
+  if (!ok || !distill.ok) process.exitCode = 1;
+}
+function distillCandidates() {
+  // P1-01: after events are safely committed, turn new explicit memory signals into
+  // pending candidates. The distill cursor only advances after a clean run, so a
+  // failure is retried on the next sync instead of being skipped silently.
+  if (process.argv.includes("--no-distill")) return { ok: true, skipped: true };
+  const paths = instancePaths(instance);
+  const cursorFile = path.join(paths.cursors, "distill.json");
+  let afterId = 0;
+  if (fs.existsSync(cursorFile)) {
+    try { afterId = Number(JSON.parse(fs.readFileSync(cursorFile, "utf8")).afterId || 0); }
+    catch (error) { return { ok: false, code: "DISTILL_CURSOR_INVALID", message: error.message }; }
+  }
+  const engine = path.join(engineRoot(), "memory-cli.js");
+  const r = spawnSync(process.execPath, ["--experimental-sqlite", engine, "candidate", "distill-events", "--three-domains", "--apply", "--after-id", String(afterId), "--root", instance], { encoding: "utf8", timeout: 120000, env: { ...process.env, CP_AGENT: process.env.CP_AGENT || "unknown" } });
+  const result = parseLastJson(r.stdout) || { raw: r.stdout.slice(-1000) };
+  if (r.status !== 0 || result.error) return { ok: false, afterId, result, stderr: r.stderr.slice(-500) };
+  const next = Number(result.lastEventId ?? result.nextAfterId ?? afterId);
+  atomicJson(cursorFile, { afterId: next, updatedAt: new Date().toISOString(), scanned: result.scanned || 0, created: result.created || 0 });
+  return { ok: true, afterId: next, scanned: result.scanned || 0, created: result.created || 0, result };
 }
 function ingest() {
   const config = ensureConfigured();
@@ -232,8 +253,9 @@ function ingest() {
   const projectionFailed = result.projection?.ok === false;
   const eventCommitted = result.eventCommitted === true;
   const ok = r.status === 0 && !result.error && !projectionFailed;
-  output({ ok, action: "ingest", instance, eventCommitted, projectionHealthy: !projectionFailed, result, stderr: r.stderr.slice(-1000) });
-  if (!ok) process.exitCode = 1;
+  const distill = ok ? distillCandidates() : { ok: false, skipped: true, reason: "INGEST_FAILED" };
+  output({ ok, action: "ingest", instance, eventCommitted, projectionHealthy: !projectionFailed, result, distill, stderr: r.stderr.slice(-1000) });
+  if (!ok || !distill.ok) process.exitCode = 1;
 }
 function upgrade() {
   const packageDir = arg("--package");
