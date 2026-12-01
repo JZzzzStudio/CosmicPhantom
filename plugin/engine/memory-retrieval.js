@@ -649,7 +649,12 @@ export async function retrieveMemoriesHybrid(query, options = {}) {
       recordFallback("retrieval.hybrid", `low-sim:${maxSim.toFixed(3)}`);
       return withDomainInfo(finalizeRanked(lexRanked, { ...options, hybridMarker: true, maxSim, lowConfidence: true, semanticLowConfidence: true }), merged);
     }
-    // 融合参数可通过环境变量扫参（票 31）；默认保持原值（k=60、等权）。
+    // 融合参数可通过环境变量扫参（票 31）；默认保持原值（k=60）。
+    // ⚠️ 2026-12-01（P2-01）更正：原注释写「等权」，与实际默认值不符 ——
+    //   LEX_W=3、VEC_W=0.7，词法权重是语义的 4.3 倍，**不是等权**。
+    //   实测后果（80 卡冻结题集）：D-01 期望卡向量序第 1、词法序第 4，融合后仍第 4；
+    //   把权重改成 1:1 只把 D-01 提到第 3，关掉 rerank 才到第 2，其余 14 题一动不动。
+    //   即「调权重只动那一题」＝单题过拟合信号，不足以支撑改默认值。详见 pro/p2-01-vector-net-benefit-20261201.md。
     const RRF_K = Number(process.env.CP_RRF_K || 60);
     const LEX_W = Number(process.env.CP_LEX_W || 3);
     const VEC_W = Number(process.env.CP_VEC_W || 0.7);
