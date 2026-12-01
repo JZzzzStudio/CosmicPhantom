@@ -46,6 +46,8 @@ function walk(dir, acc = []) {
 }
 const anchorOf = (instance, mid) =>
   "events.db:cp-evt-v2:" + createHash("sha256").update(String(instance) + "\0" + String(mid)).digest("hex").slice(0, 32);
+// 记忆卡正文被当成 user 事件入账的形态；这类行不得作为来源锚点。
+const MEMORY_ECHO = /^\s*\[记忆条目\s+\d{8}-\d{4}\.md\]/;
 
 function entityIndex() {
   const map = new Map();
@@ -104,11 +106,15 @@ const anchorRows = [];
 for (const a of spec.anchors || []) {
   const hit = idx.get(a.legacy_id);
   if (!hit) { db.close(); fail(`找不到实体: ${a.legacy_id}`); }
-  const ev = db.prepare("SELECT id, instance, mid, role, sensitive, scope FROM events WHERE id=?").get(a.event_id);
+  const ev = db.prepare("SELECT id, instance, mid, role, sensitive, scope, content FROM events WHERE id=?").get(a.event_id);
   if (!ev) { db.close(); fail(`找不到事件: ${a.event_id}`); }
   if (ev.role !== "user") { db.close(); fail(`事件 ${a.event_id} 不是 user 原话（role=${ev.role}）`); }
   if (Number(ev.sensitive) !== 0) { db.close(); fail(`事件 ${a.event_id} 敏感，不可作来源`); }
   if (String(ev.instance) === "redact") { db.close(); fail(`事件 ${a.event_id} 是撤回审计行`); }
+  // 记忆回显不是原话（2026-12-01 审计）：库里有 role=user 但正文形如
+  //   `[记忆条目 20260807-0008.md] …` 的行——那是记忆卡正文被当成用户发言入账。
+  //   拿它当来源锚点＝用记忆证明记忆的自证循环，必须拒绝。
+  if (MEMORY_ECHO.test(String(ev.content || ""))) { db.close(); fail(`事件 ${a.event_id} 是记忆条目回显，不是用户原话，不可作来源锚点（自证循环）`); }
   anchorRows.push({ ...a, file: hit.file, entity: hit.entity, ev, anchor: anchorOf(ev.instance, ev.mid) });
 }
 const reclassRows = [];

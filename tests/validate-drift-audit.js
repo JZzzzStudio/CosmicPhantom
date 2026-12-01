@@ -43,10 +43,11 @@ const SAMPLES = [
   { n: "08-正文过短无tags", text: "---\nid: 20260811-0006\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\nscope: global\n---\n短", ok: false, reason: "正文过短" },
   // 规则原文是「正文过短 **且无 tags/source**」→ 有 tags 时豁免，期望 ok:true。
   { n: "09-正文过短有tags（规则豁免）", text: "---\nid: 20260811-0007\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: global\n---\n短", ok: true },
-  // 已登记限制（不在本轮修）：疑似标题复制规则用 diceOverlap(title, raw)，raw 含 frontmatter，
-  //   latin 字段名把分母撑大 → 对任何合规卡都难以超过 0.85 阈值。这里断言**当前实际行为**并显式标注，
-  //   不把它写成"标题复制已被拦住"。规则是否改比对 body 属生产代码决策，另行裁决。
-  { n: "10-标题复制（规则对 raw 比对被 frontmatter 稀释，当前不拦）", text: "---\nid: 20260811-0008\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: global\ntitle: 记忆标题\n---\n记忆标题记忆标题记忆标题", ok: true },
+  // F6 已修（2026-12-01）：规则原本拿 title 与含 frontmatter 的 raw 比 Dice，被字段名稀释成死规则；
+  //   改为与正文比后，正文只是标题重复会被真正拦下。
+  { n: "10-标题复制（正文只是标题重复）", text: "---\nid: 20260811-0008\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: global\ntitle: 记忆标题\n---\n记忆标题记忆标题记忆标题", ok: false, reason: "疑似标题复制" },
+  // 反例：标题是短标签、正文是真实内容 → 不得误杀
+  { n: "16-标题与正文不同（不得误判标题复制）", text: "---\nid: 20260811-0009\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: global\ntitle: 迁移裁决\n---\n三域迁移按逐卡处置表执行，导出非 CP 内容，历史卡一律归档，重复只留一个代表。", ok: true },
   { n: "11-超25KB", fm: okFm, body: "x".repeat(26 * 1024), ok: false, reason: "文件超上限" },
   { n: "12-BOM文件", text: `﻿---\n${okFm}---\n带 BOM 的合法条目内容若干字。`, ok: true },
   { n: "13-CRLF文件", text: `---\r\n${okFm.replace(/\n/g, "\r\n")}---\r\nCRLF 换行的合法条目内容若干字。`, ok: true },

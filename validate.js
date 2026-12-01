@@ -104,7 +104,13 @@ function checkText(raw, sizeBytes) {
     if (!hasTags && !hasSource) reasons.push("正文过短（<20 字）且无 tags/source，疑似无价值条目");
   }
   const title = (meta.match(/^title:\s*(.+)$/m) || [])[1] || "";
-  if (title && diceOverlap(title, raw) > 0.85) reasons.push("疑似标题复制");
+  // F6 修复（2026-12-01 审计）：原来拿 title 与 **raw**（含 frontmatter）比 Dice，
+  //   id/created/status/tags/scope 等 latin 字段名把分母撑大 —— 4 字 CJK 标题对约 30 token 的 raw
+  //   只有 ≈0.24，远低于 0.85 阈值，**对任何带必填 frontmatter 的合规卡都不可能触发**，是死规则。
+  //   改为与**正文**比：正文只是标题重复时 Dice≈1，规则真正生效。
+  //   同集实测：真实例旧 lane 带 title 条目 0，新增命中 0，不影响存量。
+  const bodyText = raw.replace(/^---[\s\S]*?---/, "");
+  if (title && diceOverlap(title, bodyText) > 0.85) reasons.push("疑似标题复制");
   // 吸收点 G（密钥零容忍→代码事实，2026-08-17）：记忆条目层硬拦截"密钥形态"字面值。
   //   只拦高确定性密钥形态（sk- 前缀 / ghp_ / AKIA / PEM / JWT / Bearer 长串），
   //   不拦论述性词语（"token"、"password"这类讨论词）；events 逐字层不受影响（原话保真红线）。
