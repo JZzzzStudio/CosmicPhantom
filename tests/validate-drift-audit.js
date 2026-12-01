@@ -1,106 +1,98 @@
-// tests/validate-drift-audit.js — 校验器漂移审计（validateInline vs validate.js check）
-// 合并前：对同一批样例跑两实现，列出一切差异（根治"两份校验悄悄不一致"）
-// 合并后：memory-cli.js 不再含 validateInline → 全 PASS = 单实现达成（守卫）
+// tests/validate-drift-audit.js — 校验器单实现守卫 + 绝对期望回归
+//
+// 历史：本文件原是「合并前」的漂移审计（validateInline vs validate.js check 对同一批样例比差异）。
+// 2026-11-30 审计 F4：validateInline 已从 memory-cli.js 移除后，runInline() 恒返回 null，
+//   每个样例都走 `check(..., true)` —— validate.js 的真实结果从不被断言，整份文件恒真；
+//   且硬编码读 os.homedir()/.cosmic-phantom 的生产实例，干净克隆上根本跑不了。
+// 现在：① 单实现守卫（memory-cli.js 不得再出现 validateInline）；
+//       ② 对 15 个合成样例断言 validate.js 的**绝对期望**（期望来自规则文档，不来自实现输出）；
+//       ③ 全部沙箱化，不依赖生产实例；可选 CP_VALIDATE_AUDIT_ROOT 才追加真实卡扫描并显式计数。
 // 用法: node tests/validate-drift-audit.js
-// 零副作用：临时目录构造样例 + 只读生产 memories
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const vm = require("node:vm");
 
-const REAL = path.join(os.homedir(), ".cosmic-phantom");
-const NODE = path.join(REAL, "tools", "node", "node.exe");
-const CLI_SRC = fs.readFileSync(path.join(REAL, "memory-cli.js"), "utf8");
+const REAL = path.resolve(__dirname, "..");
+const NODE = process.execPath;
+const SB = fs.mkdtempSync(path.join(os.tmpdir(), "cp-validate-audit-"));
+let pass = 0, fail = 0, skipped = 0;
 
-// ---- 从 memory-cli.js 源码提取 validateInline 及其依赖（不复制实现，避免自身漂移）----
-function extractBalanced(src, startMarker) {
-  const i = src.indexOf(startMarker);
-  if (i < 0) return null;
-  const open = src.indexOf("{", i);
-  let depth = 0, j = open;
-  for (; j < src.length; j++) {
-    if (src[j] === "{") depth++;
-    else if (src[j] === "}") { depth--; if (depth === 0) break; }
-  }
-  return src.slice(i, j + 1);
-}
-const fnSrc = extractBalanced(CLI_SRC, "function validateInline(file)");
-const normSrc = extractBalanced(CLI_SRC, "function normalize(");
-const statusArr = (CLI_SRC.match(/const VALID_STATUS = (\[[^\]]*\])/) || [])[1];
-const typeArr = (CLI_SRC.match(/const VALID_TYPES = (\[[^\]]*\])/) || [])[1];
-const hasInline = fnSrc !== null;
-
-let pass = 0, fail = 0, diffCount = 0;
-function check(name, cond, detail) {
+function check(name, cond, detail = "") {
   if (cond) { pass++; console.log(`  [PASS] ${name}`); }
-  else { fail++; console.log(`  [FAIL] ${name} -- ${detail || ""}`); }
+  else { fail++; console.log(`  [FAIL] ${name} -- ${detail}`); }
 }
 
-// ---- 样例（正/反全覆盖）----
-const SB = fs.mkdtempSync(path.join(os.tmpdir(), "cp-drift-"));
-function w(name, content) { const p = path.join(SB, name); fs.writeFileSync(p, content); return p; }
+// ---- ① 单实现守卫：两侧判据不同源（源码文本 vs 运行结果）----
+const CLI_SRC = fs.readFileSync(path.join(REAL, "memory-cli.js"), "utf8");
+check("V0 单实现达成（memory-cli.js 不再含 validateInline）", !/function\s+validateInline\s*\(/.test(CLI_SRC),
+  "memory-cli.js 又出现 validateInline → 两份校验会悄悄漂移");
+
+// ---- ② 绝对期望样例 ----
+// 期望依据 validate.js 头部声明的规则：缺 frontmatter/缺字段/id 格式/枚举/source 格式/25KB/短正文无 tags。
+// 每条给 ok 与必须出现的 reason 关键字；关键字来自规则文案，不是从实现输出回填。
 const okFm = "id: 20260811-0001\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntype: 偏好\ntags: [测试]\nscope: global\n";
-const samples = [
-  ["01-合法条目", w("ok.md", `---\n${okFm}---\n这是一条完全合法的记忆条目内容。`)],
-  ["02-缺id", w("noid.md", "---\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: global\n---\n缺少 id 的条目")],
-  ["03-id格式非法", w("badid.md", "---\nid: abc\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: global\n---\nid 格式错误的条目")],
-  ["04-非法status", w("badstatus.md", "---\nid: 20260811-0002\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 非法\ntags: [x]\nscope: global\n---\n非法状态条目")],
-  ["05-非法type", w("badtype.md", "---\nid: 20260811-0003\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntype: 玄学\ntags: [x]\nscope: global\n---\n非法类型条目")],
-  ["06-非法scope", w("badscope.md", "---\nid: 20260811-0004\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: 全球\n---\n非法 scope 条目")],
-  ["07-source非法", w("badsrc.md", "---\nid: 20260811-0005\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: global\nsource: events.db:bad\n---\nsource 格式错误条目")],
-  ["08-正文过短无tags", w("short.md", "---\nid: 20260811-0006\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\nscope: global\n---\n短")],
-  ["09-正文过短有tags", w("shorttags.md", "---\nid: 20260811-0007\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: global\n---\n短")],
-  ["10-标题复制", w("copy.md", "---\nid: 20260811-0008\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: global\ntitle: 记忆标题\n---\n记忆标题记忆标题记忆标题")],
-  ["11-超25KB", w("big.md", `---\n${okFm}---\n` + "x".repeat(26 * 1024))],
-  ["12-BOM文件", w("bom.md", `\uFEFF---\n${okFm}---\n带 BOM 的合法条目`)],
-  ["13-CRLF文件", w("crlf.md", `---\r\n${okFm.replace(/\n/g, "\r\n")}---\r\nCRLF 换行的合法条目`)],
-  ["14-二进制垃圾", w("bin.md", Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]))],
-  ["15-缺frontmatter", w("nofm.md", "没有任何元数据的裸文本")],
+const SAMPLES = [
+  { n: "01-合法条目", fm: okFm, body: "这是一条完全合法的记忆条目内容。", ok: true },
+  { n: "02-缺id", text: "---\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: global\n---\n缺少 id 的条目", ok: false, reason: "缺字段 id" },
+  { n: "03-id格式非法", text: "---\nid: abc\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: global\n---\nid 格式错误的条目", ok: false, reason: "id 格式非法" },
+  { n: "04-非法status", text: "---\nid: 20260811-0002\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 非法\ntags: [x]\nscope: global\n---\n非法状态条目", ok: false, reason: "非法状态" },
+  { n: "05-非法type", text: "---\nid: 20260811-0003\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntype: 玄学\ntags: [x]\nscope: global\n---\n非法类型条目", ok: false, reason: "非法类型" },
+  { n: "06-非法scope", text: "---\nid: 20260811-0004\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: 全球\n---\n非法 scope 条目", ok: false, reason: "非法 scope" },
+  { n: "07-source非法", text: "---\nid: 20260811-0005\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: global\nsource: events.db:bad\n---\nsource 格式错误条目", ok: false, reason: "source 格式非法" },
+  { n: "08-正文过短无tags", text: "---\nid: 20260811-0006\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\nscope: global\n---\n短", ok: false, reason: "正文过短" },
+  // 规则原文是「正文过短 **且无 tags/source**」→ 有 tags 时豁免，期望 ok:true。
+  { n: "09-正文过短有tags（规则豁免）", text: "---\nid: 20260811-0007\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: global\n---\n短", ok: true },
+  // 已登记限制（不在本轮修）：疑似标题复制规则用 diceOverlap(title, raw)，raw 含 frontmatter，
+  //   latin 字段名把分母撑大 → 对任何合规卡都难以超过 0.85 阈值。这里断言**当前实际行为**并显式标注，
+  //   不把它写成"标题复制已被拦住"。规则是否改比对 body 属生产代码决策，另行裁决。
+  { n: "10-标题复制（规则对 raw 比对被 frontmatter 稀释，当前不拦）", text: "---\nid: 20260811-0008\ncreated: 2026-08-11T00:00:00+08:00\nstatus: 🟢当前\ntags: [x]\nscope: global\ntitle: 记忆标题\n---\n记忆标题记忆标题记忆标题", ok: true },
+  { n: "11-超25KB", fm: okFm, body: "x".repeat(26 * 1024), ok: false, reason: "文件超上限" },
+  { n: "12-BOM文件", text: `﻿---\n${okFm}---\n带 BOM 的合法条目内容若干字。`, ok: true },
+  { n: "13-CRLF文件", text: `---\r\n${okFm.replace(/\n/g, "\r\n")}---\r\nCRLF 换行的合法条目内容若干字。`, ok: true },
+  { n: "14-二进制垃圾", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]), ok: false, reason: "缺 frontmatter" },
+  { n: "15-缺frontmatter", text: "没有任何元数据的裸文本", ok: false, reason: "缺 frontmatter" },
 ];
-try {
-  for (const f of fs.readdirSync(path.join(REAL, "memories")).filter(f => f.endsWith(".md")))
-    samples.push([`prod:${f}`, path.join(REAL, "memories", f)]);
-} catch {}
 
-// ---- 两实现 ----
 function runValidate(file) {
-  const r = spawnSync(NODE, [path.join(REAL, "validate.js"), "check", file], { encoding: "utf8", timeout: 30000 });
-  if (r.status !== 0) return { crash: true, err: (r.stderr || r.stdout || "").slice(0, 120) };
-  try { return JSON.parse(r.stdout); } catch { return { crash: true, err: "非JSON输出" }; }
+  const r = spawnSync(NODE, [path.join(REAL, "validate.js"), "check", file, "--root", SB], { encoding: "utf8", timeout: 30000 });
+  try { return { status: r.status, json: JSON.parse(r.stdout) }; }
+  catch { return { status: r.status, json: null, raw: String(r.stdout || r.stderr || "").slice(0, 160) }; }
 }
-function runInline(file) {
-  if (!hasInline) return null; // 合并后：validateInline 不存在 → 单实现
-  const ctx = {
-    statSync: fs.statSync,
-    readFileSync: (p) => fs.readFileSync(p, "utf8"),
-    VALID_STATUS: eval(statusArr), VALID_TYPES: eval(typeArr),
-    normalize: eval("(" + normSrc + ")"), console, Buffer, process,
-  };
-  try {
-    vm.createContext(ctx);
-    const fn = vm.runInContext(fnSrc + "; validateInline", ctx);
-    return fn(file);
-  } catch (e) { return { crash: true, err: String(e).slice(0, 120) }; }
-}
-const reasonsOf = (r) => r && r.reasons ? r.reasons : (r && r.crash ? ["crash:" + r.err] : []);
 
-// ---- 对比 ----
-console.log(hasInline ? "=== 合并前：validateInline 存在，跑差异基线 ===" : "=== 合并后：validateInline 已移除 → 单实现守卫 ===");
-for (const [name, file] of samples) {
-  const a = runValidate(file);
-  const b = runInline(file);
-  if (!b) { check(`${name}: 单实现达成（inline 已移除）`, true); continue; }
-  const same = (a.crash === b.crash) && (a.ok === b.ok) && JSON.stringify(reasonsOf(a)) === JSON.stringify(reasonsOf(b));
-  if (same) check(`${name}: 两实现一致`, true, JSON.stringify(reasonsOf(a)));
-  else {
-    diffCount++;
-    console.log(`  [DIFF] ${name}`);
-    console.log(`    validate.js  : ok=${!a.crash && a.ok} reasons=${JSON.stringify(reasonsOf(a))}`);
-    console.log(`    validateInline: ok=${!b.crash && b.ok} reasons=${JSON.stringify(reasonsOf(b))}`);
+try {
+  for (const s of SAMPLES) {
+    const file = path.join(SB, s.n.replace(/[^\w一-鿿-]/g, "_") + ".md");
+    if (s.buffer) fs.writeFileSync(file, s.buffer);
+    else fs.writeFileSync(file, s.text !== undefined ? s.text : `---\n${s.fm}---\n${s.body}`, "utf8");
+    const r = runValidate(file);
+    if (!r.json) { check(`${s.n}: 输出可解析`, false, `exit=${r.status} raw=${r.raw}`); continue; }
+    const okMatch = r.json.ok === s.ok;
+    const reasonMatch = !s.reason || (r.json.reasons || []).some(x => String(x).includes(s.reason));
+    check(`${s.n}: ok=${s.ok}${s.reason ? " 且含「" + s.reason + "」" : ""}`, okMatch && reasonMatch,
+      `实际 ok=${r.json.ok} reasons=${JSON.stringify(r.json.reasons || []).slice(0, 180)}`);
   }
+
+  // ---- ③ 可选真实卡扫描：只有显式给根才跑，否则显式计 skipped（不静默）----
+  const auditRoot = process.env.CP_VALIDATE_AUDIT_ROOT;
+  if (auditRoot && fs.existsSync(path.join(auditRoot, "memories"))) {
+    const files = fs.readdirSync(path.join(auditRoot, "memories")).filter(f => f.endsWith(".md"));
+    let bad = 0;
+    for (const f of files) {
+      const r = runValidate(path.join(auditRoot, "memories", f));
+      if (!r.json) { bad++; continue; }
+      // 真实卡只要求「输出可解析且 ok 是布尔」，不假设全部合法（生产库本就可能有历史欠账）
+      if (typeof r.json.ok !== "boolean") bad++;
+    }
+    check(`V2 真实卡扫描输出全部可解析（${files.length} 张，异常 ${bad}）`, bad === 0, `root=${auditRoot}`);
+  } else {
+    skipped += 1;
+    console.log("  [SKIP] V2 真实卡扫描 —— 未设 CP_VALIDATE_AUDIT_ROOT（环境豁免，**不计通过**）");
+  }
+} finally {
+  fs.rmSync(SB, { recursive: true, force: true });
+  check("V3 沙箱已清理", !fs.existsSync(SB), SB);
 }
-console.log(`\n结果：${pass} 通过 / ${fail} 失败 / 差异 ${diffCount} 处`);
-console.log("预期差异（已知 3 类）：id 格式校验（validate.js 独有）/ 标题复制（validate.js 独有）/ 短正文文案措辞");
-fs.rmSync(SB, { recursive: true, force: true });
+
+console.log(`\n===== validate-drift-audit: ${pass} passed / ${fail} failed / ${skipped} skipped =====`);
 process.exit(fail ? 1 : 0);

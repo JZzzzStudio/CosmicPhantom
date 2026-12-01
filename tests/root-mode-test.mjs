@@ -17,6 +17,7 @@ const REPO = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "
 const NODE = process.execPath;
 const TMP = mkdtempSync(join(tmpdir(), "cp-root-mode-"));
 let passed = 0;
+let skipped = 0;
 const failures = [];
 const ok = (name, cond, detail) => {
   if (cond) { passed += 1; console.log("  ✓ " + name); }
@@ -61,7 +62,9 @@ if (existsSync(join(HOME_ROOT, "memories"))) {
   ok("显式 --root 家目录 → mode=instance", r.json?.mode === "instance", JSON.stringify(r.json?.mode));
   ok("  total>0（读到实例卡）", (r.json?.total || 0) > 0, String(r.json?.total));
 } else {
-  console.log("  · 跳过 --root 实例态（本机无家目录库）");
+  // 2026-11-30 审计：豁免计入 skipped 并在汇总行显式暴露，干净克隆上不再"看起来全绿"。
+  skipped += 2;
+  console.log("  [SKIP] --root 实例态 2 项（本机无家目录库；环境豁免，不计通过）");
 }
 
 // ④ 引擎态写命令 → 拒绝且非零退出
@@ -82,5 +85,5 @@ r = run(eng, ["add", "--text", "allowed-probe", "--allow-engine-write"]);
 ok("--allow-engine-write → 不再被挡", r.json?.blocked !== "ENGINE_MODE_WRITE", JSON.stringify(r.json?.blocked));
 
 rmSync(TMP, { recursive: true, force: true });
-console.log(`\n${passed} passed / ${failures.length} failed`);
+console.log(`\n${passed} passed / ${failures.length} failed / ${skipped} skipped`);
 if (failures.length) { for (const f of failures) console.log("  FAIL " + f); process.exit(1); }

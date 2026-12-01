@@ -26,7 +26,10 @@ function ok(name, cond, detail) {
 
 const GIT = gitBinary(TMP);
 if (!GIT) {
+  // 2026-11-30 审计：环境豁免必须在汇总行显式可见，不能只打印一行 SKIP 就 exit 0 混进绿灯。
   console.log("SKIP: 本机没有 git，无法验证 F50（不算通过）");
+  console.log("\n0 passed / 0 failed / skipped: F50 全部用例（本机无 git）");
+  rmSync(TMP, { recursive: true, force: true });
   process.exit(0);
 }
 

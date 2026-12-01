@@ -179,19 +179,50 @@ try {
     fs.writeFileSync(jl, "{}\n");
     fs.utimesSync(jl, new Date(twoH), new Date(twoH));
     const dayFile = path.join(ROOT, "daily", tag + ".md");
-    const dst = fs.existsSync(dayFile) ? fs.statSync(dayFile) : null;
-    if (dst) fs.utimesSync(dayFile, new Date(Date.now() - 3 * 3600 * 1000), new Date(Date.now() - 3 * 3600 * 1000));
-    cleanup(() => { if (dst) fs.utimesSync(dayFile, dst.atime, dst.mtime); fs.rmSync(tmpProj, { recursive: true, force: true }); });
-    if (!dst) {
-      check("F7 Stop hook 静默失败会响", true, "本机无当日 daily 文件，跳过（非通过）");
-    } else {
-      const r7 = spawnSync(NODE, [path.join(ROOT, "memory-cli.js"), "verify", "--root", ROOT], { encoding: "utf8", timeout: 60000, env: { ...process.env, CP_ROOT: ROOT, CP_CC_PROJECTS: tmpProj } });
-      let v7 = { stale: [] };
-      try { v7 = JSON.parse(r7.stdout || "{}"); } catch {}
-      check("F7 Stop hook 静默失败会响", (v7.stale || []).some((x) => x.includes("Stop hook 可能静默失败")));
-      fs.utimesSync(dayFile, dst.atime, dst.mtime);
-    }
+    // F3 修复（2026-11-30 审计）：沙箱 daily/ 只有 2099 夹具，当日文件永不存在 →
+    //   旧实现走 check(..., true, "跳过（非通过）") 恒真分支，名义断言却计入 passed。
+    //   现在显式造出当日夹具，真实故障注入分支必然执行；夹具属沙箱，跑完删除。
+    const dayCreated = !fs.existsSync(dayFile);
+    if (dayCreated) fs.writeFileSync(dayFile, "# G-SELFTEST F7 注入日文件\n\nPUBLIC_GUARD_F7_FIXTURE\n", "utf8");
+    const dst = fs.statSync(dayFile);
+    const threeH = new Date(Date.now() - 3 * 3600 * 1000);
+    fs.utimesSync(dayFile, threeH, threeH);
+    const restoreDay = () => { if (dayCreated) fs.rmSync(dayFile, { force: true }); else fs.utimesSync(dayFile, dst.atime, dst.mtime); };
+    cleanup(() => { restoreDay(); fs.rmSync(tmpProj, { recursive: true, force: true }); });
+    const r7 = spawnSync(NODE, [path.join(ROOT, "memory-cli.js"), "verify", "--root", ROOT], { encoding: "utf8", timeout: 60000, env: { ...process.env, CP_ROOT: ROOT, CP_CC_PROJECTS: tmpProj } });
+    let v7 = { stale: [] };
+    try { v7 = JSON.parse(r7.stdout || "{}"); } catch {}
+    check("F7 Stop hook 静默失败会响", (v7.stale || []).some((x) => x.includes("Stop hook 可能静默失败")),
+      `夹具=${dayCreated ? "新建" : "复用"} stale=${JSON.stringify(v7.stale || []).slice(0, 200)}`);
+    restoreDay();
     fs.rmSync(tmpProj, { recursive: true, force: true });
+  }
+
+  // ---- F28 在制品健康（2026-11-30 补覆盖）：沙箱有 work/ 但引擎侧无 work.cjs → 应报 [F28] ----
+  //   原属"无覆盖守卫"，2026-09-19 裁决只接受 12 条历史欠账，F28 是裁决后新增、从未裁决 → 这里补真实注入。
+  {
+    const workDir = path.join(ROOT, "work");
+    fs.mkdirSync(path.join(workDir, "g-selftest"), { recursive: true });
+    fs.writeFileSync(path.join(workDir, "g-selftest", "spec.md"), "# G-SELFTEST F28 注入\n\nstatus: draft\n", "utf8");
+    cleanup(() => fs.rmSync(workDir, { recursive: true, force: true }));
+    const v28 = verify();
+    check("F28 在制品无法校验会响", staleWith(v28, "work/ 存在但 work.cjs 缺失"), JSON.stringify(v28.stale || []).slice(0, 240));
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+
+  // ---- F29 技能执行留痕（2026-11-30 补覆盖）：最近留痕不是 distill-conversation → 应报 [F29] ----
+  {
+    const mf = path.join(ROOT, "distilled", "manifest.json");
+    const sf = path.join(ROOT, ".flags", "skill-runs.jsonl");
+    fs.mkdirSync(path.dirname(mf), { recursive: true });
+    fs.mkdirSync(path.dirname(sf), { recursive: true });
+    fs.writeFileSync(mf, JSON.stringify({ lastRun: new Date().toISOString() }, null, 2), "utf8");
+    fs.writeFileSync(sf, JSON.stringify({ skill: "g-selftest-other", at: new Date().toISOString(), sha256: "0".repeat(64) }) + "\n", "utf8");
+    cleanup(() => { fs.rmSync(mf, { force: true }); fs.rmSync(sf, { force: true }); });
+    const v29 = verify();
+    check("F29 技能留痕不符会响", staleWith(v29, "最近技能留痕不是 distill-conversation"), JSON.stringify(v29.stale || []).slice(0, 240));
+    fs.rmSync(mf, { force: true });
+    fs.rmSync(sf, { force: true });
   }
 
   // ---- 恢复确认：清理后**相对测试前不得新增 stale** ----
@@ -231,21 +262,19 @@ try {
     const inVerify = [...new Set((src.match(/F\d+/g) || []))].filter(F_RANGE);
     const inSelf = [...new Set([...self.matchAll(/check\(\s*["'`]F(\d+)/g)].map((m) => "F" + m[1]))];
     const missing = inVerify.filter((f) => !inSelf.includes(f)).sort((a, b) => +a.slice(1) - +b.slice(1));
-    const baseFile = path.join(ROOT, ".flags", "guard-coverage.json");
+    // F2 修复（2026-11-30 审计）：基线原本读**一次性沙箱**里的 .flags/guard-coverage.json，
+    //   而沙箱初始化只建空目录、拷贝清单不含该文件 → 每次都是"首次运行"→ 恒真通过，
+    //   写完基线又随沙箱销毁 ⇒ C1 结构上不可能失败，"防新守卫没人守"完全失效。
+    //   现在基线读**仓库真源**（随版本控制提交），测试只读不写；基线缺失＝真失败，不自动建立。
+    const baseFile = path.join(REAL, "tests", "guard-coverage-baseline.json");
     let known = null;
     try { known = JSON.parse(fs.readFileSync(baseFile, "utf8")).known || []; } catch { known = null; }
-    // 基线缺失 ≠ 有新增守卫（2026-09-16 修）：在**被拷贝/全新**的环境里（如升级彩排的沙箱）该文件不存在，
-    //   若按"全是新增"处理 → 本用例失败 → 并把下游门链（门6/门7）带崩。正确语义：首次运行 = 建立基线并**通过**。
     if (known === null) {
-      try { fs.mkdirSync(path.dirname(baseFile), { recursive: true }); fs.writeFileSync(baseFile, JSON.stringify({ known: missing, checkedAt: new Date().toISOString(), base: true, note: "首次运行自动建立基线" }, null, 2) + "\n"); } catch {}
-      check(`C1 守卫覆盖率对账（无覆盖 ${missing.length} 条，新增 0 条）`, true, "本环境无基线 → 已建立；首次运行不判失败");
+      check("C1 守卫覆盖率对账", false, `基线缺失或不可解析：${baseFile} —— 基线必须随仓库提交，不能由测试自动建立`);
     } else {
       const fresh = missing.filter((f) => !known.includes(f));
       check(`C1 守卫覆盖率对账（无覆盖 ${missing.length} 条，新增 ${fresh.length} 条）`, fresh.length === 0,
-        fresh.length ? `新守卫缺用例: ${fresh.join(", ")} —— 补用例，或显式写进 .flags/guard-coverage.json 的 known 基线` : "");
-      if (fresh.length === 0) {
-        try { fs.writeFileSync(baseFile, JSON.stringify({ known: missing, checkedAt: new Date().toISOString(), note: "无覆盖守卫基线；新增项会让 C1 失败（防『新守卫没人守』）" }, null, 2) + "\n"); } catch {}
-      }
+        fresh.length ? `新守卫缺用例: ${fresh.join(", ")} —— 补用例，或经裁决后写进 tests/guard-coverage-baseline.json 的 known 基线` : `已知欠账 ${known.length} 条（2026-09-19 裁决接受）`);
     }
   }
 } finally {
