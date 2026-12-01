@@ -111,6 +111,40 @@ console.log("\n[6] 坏 JSON 不阻断旧 lane（fail-open）");
   ok("坏资产下新决策照常生成", (r.data?.generated || []).length === 1, JSON.stringify(r.data?.generated));
 }
 
+console.log("\n[7] 短决策识别（2026-12-01 P3-02 缺口）");
+{
+  const raw = (arr) => {
+    mkdirSync(join(INST, "daily"), { recursive: true });
+    writeFileSync(join(INST, "daily", `${DATE}.md`),
+      `# ${DATE}\n\n## 会话 test（2026-12-01T02:00:00.000Z）\n\n` + arr.join("\n") + "\n", "utf8");
+  };
+  const Q = "- 👤 用户：你解释一下ADR工具，自动化和手动对我们系统的影响？";
+
+  raw([Q, "- 👤 用户：不用做"]);
+  let r = run();
+  ok("提问后紧邻「不用做」→ 产卡", (r.data?.generated || []).length === 1, JSON.stringify(r.data?.generated) + " " + JSON.stringify(r.data?.skipped));
+
+  raw(["- 👤 用户：不用做"]);
+  r = run();
+  ok("无上文提问的「不用做」→ 不产卡（宁缺勿噪）", (r.data?.generated || []).length === 0, JSON.stringify(r.data?.generated));
+
+  raw([Q, "- 👤 用户：继续"]);
+  r = run();
+  ok("推进词「继续」不算决策", (r.data?.generated || []).length === 0, JSON.stringify(r.data?.generated));
+
+  raw(["- 👤 用户：这两个方案你选哪个？", "- 👤 用户：A"]);
+  r = run();
+  ok("选项字母「A」紧跟提问 → 产卡", (r.data?.generated || []).length === 1, JSON.stringify(r.data?.generated));
+
+  raw([Q, "- 👤 用户：不用做", Q, "- 👤 用户：不用做"]);
+  r = run();
+  ok("同决策同上文重复只产一张", (r.data?.generated || []).length === 1, JSON.stringify(r.data?.generated));
+
+  raw(["- **⭐👤 用户（决策）**：显式标记的长决策仍然照常产卡"]);
+  r = run();
+  ok("原显式决策路径未被修坏", (r.data?.generated || []).length === 1, JSON.stringify(r.data?.generated));
+}
+
 rmSync(TMP, { recursive: true, force: true });
 console.log("\n" + (failures.length ? "FAIL " + failures.length : "PASS") + " — " + passed + " 项通过");
 if (failures.length) { for (const f of failures) console.log("  - " + f); process.exitCode = 1; }

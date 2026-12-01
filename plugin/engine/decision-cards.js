@@ -37,6 +37,18 @@ const SRC_TAG = `daily/${DATE}.md`;
 // 行内决策标记（格式见 daily：- **⭐👤 用户（决策）**：原文）
 const PAT = /用户（决策）\s*[*:：]+\s*(.+)/;
 
+// 短决策识别（2026-12-01，P3-02 缺口）：管道原来只认「⭐👤 用户（决策）」行，
+//   而真实裁决常常是紧跟提问的一句话——「不用做」「A」「B」「全做」。
+//   实证：2026-08-12 的 ADR 废除决定就是 evt 2673「不用做」，紧跟 evt 2672 的 ADR 提问，
+//   三个字无关键词、无决策标记 → 当天 152 条用户发言产卡 0，两个半月后才靠追记补上。
+//   保守口径：① 只认下列决策词，不认「继续/跑/试/挑刺」这类推进词；
+//            ② **必须紧邻上一条用户提问**，否则无上下文、不产卡（宁缺勿噪）；
+//            ③ 正文＝决策原话 + 明确标注的上文提问原话，两段都逐字，不做归纳。
+//   产物仍是 ⏳待验证 卡，不绕过确认门。
+const SHORT_DECISION = /^(不用做|不做|不用|不要|废掉|废了|算了|取消|全做|都做|实装|就它|就这个|要|做|[A-Da-d]|[1-4])$/;
+const USER_LINE = /^-\s*\*{0,2}👤\s*用户(?:（[^）]*）)?\*{0,2}\s*[：:]\s*(.+)$/;
+const isQuestion = (t) => /[？?]/.test(t) || /(吗|呢|什么|怎么|哪|为何|如何)\s*[？?]?\s*$/.test(t);
+
 function parseSessionTs(lines, idx) {
   // 该行上方最近的「## 会话 id（UTC ts）」段头 → 转 +08:00 本地时间字符串
   for (let i = idx - 1; i >= 0; i--) {
@@ -142,8 +154,9 @@ function processDate(date) {
   };
   const sourceAllowed = sourceVisibility(ROOT);
   let projectionBlocked = false;
+  let prevUserText = null;
   lines.forEach((line, idx) => {
-    if (/^## 会话/.test(line)) projectionBlocked = false;
+    if (/^## 会话/.test(line)) { projectionBlocked = false; prevUserText = null; }
     const projection = /^<!-- cp-evt: (.+) -->\s*$/.exec(line);
     if (projection) {
       // Legacy projection marks a whole block. Refuse the block when an
@@ -153,12 +166,27 @@ function processDate(date) {
     }
     if (projectionBlocked) return;
     const m = line.match(PAT);
-    if (!m) return;
-    const content = m[1].trim();
+    let content, decisionText;
+    if (m) {
+      decisionText = m[1].trim();
+      content = decisionText;
+      prevUserText = decisionText;
+    } else {
+      const u = line.match(USER_LINE);
+      if (!u) return;
+      const text = u[1].trim();
+      const prev = prevUserText;
+      prevUserText = text;
+      // 短决策必须紧邻上一条用户提问，否则没有上下文，不产卡。
+      if (!SHORT_DECISION.test(text) || !prev || !isQuestion(prev)) return;
+      decisionText = text;
+      content = `${text}\n（上文提问：${prev}）`;
+    }
     if (!content) return;
     // 提问/质疑过滤（2026-08-17，events.js 触发词收紧的二次防线）：疑问语气词内容视为提问非决策，
     //   跳过生成（决策宁可少一张，daily 有原文；防"你再认真想想"类指令污染决策卡）
-    if (/(？|\?|吗|呢|什么|怎么|哪些|哪项|为何|为什么|如何)/.test(content)) { skipped.push(content.slice(0, 24) + "…（疑似提问/质疑，非决策）"); return; }
+    //   2026-12-01：只判**决策原话本身**，不判附带的上文提问引文——否则短决策路径会被自己的上下文误杀。
+    if (/(？|\?|吗|呢|什么|怎么|哪些|哪项|为何|为什么|如何)/.test(decisionText)) { skipped.push(content.slice(0, 24) + "…（疑似提问/质疑，非决策）"); return; }
     if (keys.has(content.slice(0, 20))) { skipped.push(content.slice(0, 24) + "…（内容已存在）"); return; }
     const created = parseSessionTs(lines, idx) || `${date}T00:00:00+08:00`;
     // 同主题的新内容仍需待审，自动同步不能追加到已确认正文。
@@ -176,7 +204,14 @@ ${content}
 `;
     // 幂等：正文已含该决策原文（跨日重复）则跳过
     if (bodies.some(b => b.includes(content))) { skipped.push(content.slice(0, 24) + "…（已有条目含此原文）"); return; }
-    if (DRY) { generated.push(id); return; }
+    if (DRY) {
+      // dry-run 必须与真跑同判据（2026-12-01）：原来 DRY 直接 return，不更新判重索引，
+      //   同一批里重复的决策会被**重复报成将生成**，预演数字比真跑多。这里同步索引后再返回。
+      keys.add(content.slice(0, 20));
+      bodies.push(content);
+      generated.push(id);
+      return;
+    }
     mkdirSync(MEM_DIR, { recursive: true });
     const tmp = join(MEM_DIR, `.tmp-${id}.md`);
     writeFileSync(tmp, card, "utf8");
