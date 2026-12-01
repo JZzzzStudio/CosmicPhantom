@@ -9,10 +9,10 @@ const NODE = process.execPath;
 const SB = fs.mkdtempSync(path.join(os.tmpdir(), "cp-legacy-compat-"));
 const ROOT = path.join(SB, "root");
 for (const dir of ["memories", "candidates", "lib"]) fs.mkdirSync(path.join(ROOT, dir), { recursive: true });
-for (const file of ["memory-cli.js", "legacy-memory-compat.js", "memory-retrieval.js", "candidates.js", "package.json", "link-graph.js", "skills-sync.js"]) {
+for (const file of ["memory-cli.js", "legacy-memory-compat.js", "memory-retrieval.js", "candidates.js", "package.json", "link-graph.js", "skills-sync.js", "current-state.js"]) {
   fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 }
-for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
+for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 
 function writeMemory(file, frontmatter, body) {
   fs.writeFileSync(path.join(ROOT, "memories", file), `---\n${frontmatter}\n---\n${body}\n`, "utf8");

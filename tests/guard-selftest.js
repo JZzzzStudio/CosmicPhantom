@@ -21,7 +21,7 @@ const ROOT = path.join(SB, "root");
 let pass = 0, fail = 0;
 const cleanups = [];
 for (const dir of ["memories", "daily", "backup", "core", ".context", ".flags", "eval", "lib", "tools/node"]) fs.mkdirSync(path.join(ROOT, dir), { recursive: true });
-for (const file of ["memory-cli.js", "memory-retrieval.js", "validate.js", "link-graph.js", "skills-sync.js", "current-state.js", "resume-context.js", "reply-policy.json", "inject.config.json", "package.json", "lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js"]) {
+for (const file of ["memory-cli.js", "memory-retrieval.js", "validate.js", "link-graph.js", "skills-sync.js", "current-state.js", "resume-context.js", "reply-policy.json", "inject.config.json", "package.json", "lib/failopen.js", "lib/source-visibility.js", "lib/state-contract.js", "lib/text-budget.js"]) {
   const target = path.join(ROOT, file);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.copyFileSync(path.join(REAL, file), target);
@@ -69,21 +69,35 @@ try {
   check("F14 待验证堆积会响", staleWith(verify(), "待验证池"));
   fs.rmSync(pendFile, { force: true });
 
-  // ---- F15 状态 TTL：伪造 40 天前时间戳 → 应报"TTL 过期" ----
+  // ---- F15 状态 TTL：让**真实写入侧**产键，再把它产出的键回填 40 天前 → 应报"TTL 过期" ----
+  // 2026-12-01（P3-02）：原自检自己再算一遍 sha256 前 16 位，与守卫侧共享同一份副本。
+  //   沙箱实证：只改写入侧口径（16→12 位），守卫静默零命中、verify 全绿，而本自检依旧绿 —— 自证循环。
+  //   现在不自己算键：跑 current-state.js update，读它**实际写出的键**再回填。
+  //   写入侧与守卫侧一旦分叉，本条必红。
   const tsFile = path.join(ROOT, "state-timestamps.json");
-  const st = JSON.parse(fs.readFileSync(path.join(ROOT, "current-state.json"), "utf8"));
-  const item = (st.nextActions || [])[0];
-  if (item) {
-    const tsBak = fs.existsSync(tsFile) ? fs.readFileSync(tsFile, "utf8") : null;
-    const { createHash } = require("node:crypto");
-    const k = "nextActions:" + createHash("sha256").update(String(item)).digest("hex").slice(0, 16);
-    const map = tsBak ? JSON.parse(tsBak) : {};
-    map[k] = "2026-07-01T00:00:00.000Z";
-    fs.writeFileSync(tsFile, JSON.stringify(map, null, 2));
-    cleanup(() => { if (tsBak === null) fs.rmSync(tsFile, { force: true }); else fs.writeFileSync(tsFile, tsBak); });
-    check("F15 状态 TTL 会响", staleWith(verify(), "TTL 过期"));
+  const stateFile = path.join(ROOT, "current-state.json");
+  const stateBak = fs.existsSync(stateFile) ? fs.readFileSync(stateFile, "utf8") : null;
+  const tsBak = fs.existsSync(tsFile) ? fs.readFileSync(tsFile, "utf8") : null;
+  const restoreState = () => {
+    if (stateBak === null) fs.rmSync(stateFile, { force: true }); else fs.writeFileSync(stateFile, stateBak);
     if (tsBak === null) fs.rmSync(tsFile, { force: true }); else fs.writeFileSync(tsFile, tsBak);
-  } else check("F15 状态 TTL 会响", false, "current-state 无 nextActions 可测");
+  };
+  cleanup(restoreState);
+  const TTL_ITEM = "F15 自检挂起项（跑完即还原）";
+  const patchFile = path.join(SB, "f15-patch.json");
+  fs.writeFileSync(patchFile, JSON.stringify({ nextActions: [TTL_ITEM], status: "active" }), "utf8");
+  const upd = spawnSync(NODE, [path.join(ROOT, "current-state.js"), "update", "--file", patchFile, "--actor", "guard-selftest", "--source", "F15 自检", "--root", ROOT], { encoding: "utf8", timeout: 30000 });
+  let wroteKeys = [];
+  try {
+    const map = JSON.parse(fs.readFileSync(tsFile, "utf8"));
+    wroteKeys = Object.keys(map).filter(k => k.startsWith("nextActions:"));
+    const old = new Date(Date.now() - 40 * 86400000).toISOString();
+    for (const k of wroteKeys) map[k] = old;
+    fs.writeFileSync(tsFile, JSON.stringify(map, null, 2));
+  } catch {}
+  check("F15 状态 TTL 会响", wroteKeys.length > 0 && staleWith(verify(), "TTL 过期"),
+    `写入侧产键 ${wroteKeys.length} 个；update exit=${upd.status} ${(upd.stdout || "").slice(0, 120)}`);
+  restoreState();
 
   // ---- F16 错误计数：注入 12 条假错误行 → 应报"hook-errors" ----
   const logFile = path.join(ROOT, "hook-errors.log");

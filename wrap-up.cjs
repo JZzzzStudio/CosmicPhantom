@@ -2,12 +2,15 @@
 /**
  * wrap-up.cjs — 一键收尾(P0-4,2026-08-29 实装)。
  *
- * 把收尾自检四步从"4 次自觉"压缩为"1 条命令",顺序锁死(F6 抓的顺序错乱类人祸在此根除):
+ * 把收尾自检从"多次自觉"压缩为"1 条命令",顺序锁死(F6 抓的顺序错乱类人祸在此根除):
  *   ①verify(noise=0 且 indexDrift=false 才放行;stale 仅显示不强判)
  *   ②events status(events=projected 才放行)
  *   ③current-state update(--patch-file 传入时执行,revision 自动读取;无 patch 跳过并提示)
  *   ④update-snapshot(刷新 AGENTS.md 快照)
  *   ⑤maintain(index+distill+project-version+mirror)
+ *   ⑥change-ledger(内容层指纹对账+归因+git 快照)
+ *   ⑦resume-context refresh(注入清单与当前文件对齐;fail-open)
+ *   标号与实际步数一致(2026-12-01 P3-02:此前写 /6 却又冒出 7/7)。
  *
  * 用法(便携 node,需 --experimental-sqlite):
  *   node --experimental-sqlite wrap-up.cjs --root <root> [--actor agent] [--patch-file patch.json] [--skip-state]
@@ -47,7 +50,7 @@ console.log("🛠️ wrap-up 收尾开始");
 console.log("📝 写入自问：这一轮里，哪条信息是「不写下来就不存在」的？其余不必写入。");
 
 // ① verify:0 噪音 + 无索引漂移才放行(stale 为建议级,只显示)
-const v = run("1/6 verify", "memory-cli.js", ["verify", "--root", ROOT], (out, r) => {
+const v = run("1/7 verify", "memory-cli.js", ["verify", "--root", ROOT], (out, r) => {
   if (!out) return { ok: r.status === 0, note: "(非 JSON 输出,按 exit code)" };
   const ok = r.status === 0 && out.noise === 0 && out.indexDrift === false;
   const staleNote = Array.isArray(out.stale) && out.stale.length ? ` | stale ${out.stale.length} 条(建议级):${out.stale[0]}` : "";
@@ -55,7 +58,7 @@ const v = run("1/6 verify", "memory-cli.js", ["verify", "--root", ROOT], (out, r
 });
 
 // ② events status:events=projected
-run("2/6 events status", "events.js", ["status", "--root", ROOT], (out, r) => {
+run("2/7 events status", "events.js", ["status", "--root", ROOT], (out, r) => {
   if (!out) return { ok: r.status === 0, note: "(非 JSON 输出,按 exit code)" };
   // 2026-11-19：audit 行（purge-audit）按设计不投影，不计入缺口，否则收尾永久卡死
   const audit = Number(out.audit || 0);
@@ -65,21 +68,33 @@ run("2/6 events status", "events.js", ["status", "--root", ROOT], (out, r) => {
 
 // ③ current-state update(可选:--patch-file 或 --skip-state)
 if (SKIP_STATE) {
-  console.log("⏭️ 3/6 current-state update — --skip-state 跳过(状态未更新,新会话注入仍是旧状态)");
+  console.log("⏭️ 3/7 current-state update — --skip-state 跳过(状态未更新,新会话注入仍是旧状态)");
 } else if (PATCH_FILE && existsSync(PATCH_FILE)) {
   let patch = {};
   try { patch = JSON.parse(readFileSync(PATCH_FILE, "utf8")); } catch (e) { console.error(`❌ patch 解析失败:${e.message}`); process.exit(1); }
-  const cur = JSON.parse(readFileSync(join(ROOT, "current-state.json"), "utf8"));
+  // P3-02（2026-12-01）：revision 改由权威读法 current-state.js show 取得。
+  //   原先直接 readFileSync+JSON.parse 且不在 try 内：新实例没有 current-state.json 时
+  //   收尾抛 ENOENT 裸栈，而不是可读的 ❌ 步骤失败；非法状态也照样被当成有效 revision 用。
+  const shown = spawnSync(NODE, [...cli, join(ROOT, "current-state.js"), "show", "--root", ROOT], { encoding: "utf8", timeout: 30000 });
+  let cur = null; try { cur = JSON.parse((shown.stdout || "").trim()); } catch {}
+  if (!cur || shown.status !== 0) {
+    console.log(`❌ 3/7 current-state update — 读不到当前状态(${(shown.stderr || shown.stdout || "无输出").trim().slice(0, 160)})`);
+    process.exit(1);
+  }
+  if (Array.isArray(cur.invalid)) {
+    console.log(`❌ 3/7 current-state update — 当前状态非法,先修 current-state.json:${cur.invalid.join("; ").slice(0, 200)}`);
+    process.exit(1);
+  }
   const pf = join(ROOT, ".wrapup-patch.tmp");
   require("node:fs").writeFileSync(pf, JSON.stringify(patch), "utf8");
   const r = spawnSync(NODE, [...cli, join(ROOT, "current-state.js"), "update", "--expected-revision", String(cur.revision), "--actor", ACTOR, "--root", ROOT], { encoding: "utf8", timeout: 30000, input: JSON.stringify(patch) });
   let out = null; try { out = JSON.parse((r.stdout || "").trim()); } catch {}
   const err = out?.error || (r.status !== 0 ? (r.stderr || "unknown").slice(0, 300) : null);
-  if (err) { console.log(`❌ 3/6 current-state update — ${err}`); require("node:fs").rmSync(pf, { force: true }); process.exit(1); }
-  console.log(`✅ 3/6 current-state update — rev ${cur.revision}→${cur.revision + 1} by ${ACTOR}`);
+  if (err) { console.log(`❌ 3/7 current-state update — ${err}`); require("node:fs").rmSync(pf, { force: true }); process.exit(1); }
+  console.log(`✅ 3/7 current-state update — rev ${cur.revision}→${out?.state?.revision ?? cur.revision + 1} by ${ACTOR}`);
   try { require("node:fs").rmSync(pf, { force: true }); } catch {}
 } else {
-  console.log("⏭️ 3/6 current-state update — 未传 --patch-file,跳过(如状态有变,补跑 current-state.js update 后再重跑本命令)");
+  console.log("⏭️ 3/7 current-state update — 未传 --patch-file,跳过(如状态有变,补跑 current-state.js update 后再重跑本命令)");
 }
 
 // ④ update-snapshot:必须在 update 之后(F6 顺序守卫);前置 resume-manifest 重戳
@@ -87,17 +102,17 @@ if (SKIP_STATE) {
 const rr = spawnSync(NODE, [join(ROOT, "resume-context.js"), "refresh", "--actor", `wrapup-${ACTOR}`, "--root", ROOT], { encoding: "utf8", timeout: 30000 });
 let refreshOk = rr.status === 0;
 try { refreshOk = JSON.parse((rr.stdout || "").trim()).ok !== false && refreshOk; } catch {}
-if (!refreshOk) console.log(`⚠️ 4/6 前置 resume-manifest refresh 失败(fail-open;手动修复:node resume-context.js refresh --root ${ROOT})`);
-run("4/6 update-snapshot", "update-snapshot.js", ["--root", ROOT]);
+if (!refreshOk) console.log(`⚠️ 4/7 前置 resume-manifest refresh 失败(fail-open;手动修复:node resume-context.js refresh --root ${ROOT})`);
+run("4/7 update-snapshot", "update-snapshot.js", ["--root", ROOT]);
 
 // ⑤ maintain:index+distill+project-version+mirror
-run("5/6 maintain", "memory-cli.js", ["maintain", "--root", ROOT]);
+run("5/7 maintain", "memory-cli.js", ["maintain", "--root", ROOT]);
 
 // ⑥ change-ledger(2026-08-29 实装):内容层指纹对账+归因+git 快照。检出变更自动 commit
 //   (author=主归因);无归因变更 → F19 进下次 verify stale。放在 maintain 后:收尾所有写完成再对账。
 //   (2026-09-30 W1-C:git 不可用时为显式降级 skipped-no-git——显示层加 ⚠️,不再表现为全绿)
 let degraded = false;
-run("6/6 change-ledger", "change-ledger.cjs", ["--root", ROOT], (out, r) => {
+run("6/7 change-ledger", "change-ledger.cjs", ["--root", ROOT], (out, r) => {
   if (r.status !== 0) return { ok: false, note: "对账/commit 失败,见 stderr" };
   if (!out) return { ok: true, note: "(无 JSON 输出)" };
   if (out.gitStatus === "skipped-no-git") degraded = true;

@@ -10,11 +10,11 @@ const SB = fs.mkdtempSync(path.join(os.tmpdir(), "cp-candidate-"));
 const ROOT = path.join(SB, "root");
 fs.mkdirSync(path.join(ROOT, "memories"), { recursive: true });
 fs.mkdirSync(path.join(ROOT, "daily"), { recursive: true });
-for (const file of ["memory-cli.js", "memory-retrieval.js", "validate.js", "candidates.js", "package.json", "link-graph.js", "skills-sync.js"]) {
+for (const file of ["memory-cli.js", "memory-retrieval.js", "validate.js", "candidates.js", "package.json", "link-graph.js", "skills-sync.js", "current-state.js"]) {
   fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 }
 fs.mkdirSync(path.join(ROOT, "lib"), { recursive: true });
-for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
+for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 function run(args) {
   const r = spawnSync(NODE, [path.join(ROOT, "memory-cli.js"), ...args, "--root", ROOT], { encoding: "utf8", timeout: 30000 });
   let out = null;

@@ -14,6 +14,7 @@ const R = (args) => { const r = spawnSync(NODE, [join(TMP, "resume-context.js"),
 for (const f of ["resume-context.js", "current-state.js"]) copyFileSync(join(REPO, f), join(TMP, f));
 mkdirSync(join(TMP, "lib"), { recursive: true });
 copyFileSync(join(REPO, "lib", "text-budget.js"), join(TMP, "lib", "text-budget.js"));
+copyFileSync(join(REPO, "lib", "state-contract.js"), join(TMP, "lib", "state-contract.js"));
 for (const f of ["MEMORY.md", "reply-policy.json", "RESUME.md"]) if (existsSync(join(REPO, f))) copyFileSync(join(REPO, f), join(TMP, f));
 mkdirSync(join(TMP, "core"), { recursive: true }); mkdirSync(join(TMP, ".context"), { recursive: true }); mkdirSync(join(TMP, "memories"), { recursive: true });
 writeFileSync(join(TMP, "core/rules.md"), "# Public synthetic rules\n\nUse repository-owned test inputs only.\n");

@@ -29,7 +29,7 @@ function run(script, args) {
 function jparse(r) { const s = (r.out || "").trim(); const i = s.indexOf("{"); try { return JSON.parse(s.slice(i)); } catch { return {}; } }
 
 (async () => {
-  for (const f of ["events.js", "memory-cli.js", "memory-retrieval.js", "link-graph.js", "skills-sync.js", "session-adapter.js", "validate.js", "decision-cards.js", "memory-domains.js", "candidates.js", "scripts/packaging/migrate-monthly.js", "lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js"]) copy(f);
+  for (const f of ["events.js", "memory-cli.js", "memory-retrieval.js", "link-graph.js", "skills-sync.js", "session-adapter.js", "validate.js", "decision-cards.js", "memory-domains.js", "candidates.js", "scripts/packaging/migrate-monthly.js", "lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "current-state.js", "lib/state-contract.js"]) copy(f);
   fs.writeFileSync(path.join(ROOT, "package.json"), JSON.stringify({ name: "cp-sandbox", type: "module", private: true }), "utf8");
   for (const d of ["memories", "daily", "backup", "distilled"]) fs.mkdirSync(path.join(ROOT, d), { recursive: true });
 

@@ -14,6 +14,7 @@ import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
+import { loadCurrentState } from "./current-state.js";
 
 const ROOT = process.argv.includes("--root") ? process.argv[process.argv.indexOf("--root") + 1] : join(homedir(), ".cosmic-phantom");
 const AGENTS_FILE = join(ROOT, "AGENTS.md");
@@ -23,12 +24,22 @@ const END = "<!-- snapshot-end -->";
 
 function buildSnapshot() {
   const parts = [];
+  // 2026-12-01（P3-02）：改走 loadCurrentState —— 唯一权威读法，带校验与 invalid 判定。
+  //   原先直接 JSON.parse 绕过校验：沙箱实证一份非法状态（objective 5000 字，远超 250B 纪律）
+  //   被原样写成 5056B 快照注入宿主层，而 loadCurrentState 早已判定它 invalid。
+  //   快照是每个会话的固定注入成本，非法内容必须显式拒注入，不能静默放行。
   try {
-    const st = JSON.parse(readFileSync(join(ROOT, "current-state.json"), "utf8").replace(/^\uFEFF/, ""));
-    parts.push(`- revision ${st.revision}（${(st.updatedAt || "").slice(0, 10)}）`);
-    if (st.objective) parts.push(`- 当前目标：${st.objective}`);
-    if (Array.isArray(st.nextActions) && st.nextActions.length) parts.push(`- 下一步：${st.nextActions.slice(0, 2).join(" / ")}`);
-    if (Array.isArray(st.decisions) && st.decisions.length) parts.push(`- 最近决策：${st.decisions.slice(-2).join(" / ")}`);
+    const st = loadCurrentState(ROOT);
+    if (st.invalid) {
+      parts.push(`- 状态非法，已拒绝注入：${st.invalid.join("; ").slice(0, 200)}（修 current-state.json 后重跑收尾）`);
+    } else if (st.revision === 0 && !st.objective && !st.summary) {
+      parts.push("- 状态尚未建立（revision 0）");
+    } else {
+      parts.push(`- revision ${st.revision}（${(st.updatedAt || "").slice(0, 10)}）`);
+      if (st.objective) parts.push(`- 当前目标：${st.objective}`);
+      if (Array.isArray(st.nextActions) && st.nextActions.length) parts.push(`- 下一步：${st.nextActions.slice(0, 2).join(" / ")}`);
+      if (Array.isArray(st.decisions) && st.decisions.length) parts.push(`- 最近决策：${st.decisions.slice(-2).join(" / ")}`);
+    }
   } catch (e) { parts.push(`- 状态读取失败：${e.message}`); }
   try {
     const r = spawnSync(NODE, ["--experimental-sqlite", join(ROOT, "events.js"), "coverage", "--root", ROOT], { encoding: "utf8", timeout: 20000 });

@@ -24,6 +24,7 @@ function copy(relative) {
 for (const f of ["resume-context.js", "current-state.js", "reply-policy.json", "inject.config.json", "package.json"]) copy(f);
 fs.mkdirSync(path.join(SB, "lib"), { recursive: true });
 copy("lib/text-budget.js");
+copy("lib/state-contract.js");
 writePublicState(SB);
 writePublicMemory(SB);
 writePublicContext(SB);

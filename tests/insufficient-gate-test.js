@@ -11,10 +11,10 @@ const SB = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-insufficient-gate-'));
 const ROOT = path.join(SB, 'root');
 fs.mkdirSync(path.join(ROOT, 'memories'), { recursive: true });
 fs.mkdirSync(path.join(ROOT, 'lib'), { recursive: true });
-for (const file of ['memory-cli.js', 'memory-retrieval.js', 'link-graph.js', 'skills-sync.js', 'package.json']) {
+for (const file of ['memory-cli.js', 'memory-retrieval.js', 'link-graph.js', 'skills-sync.js', 'package.json', 'current-state.js']) {
   fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 }
-for (const file of ['lib/failopen.js', 'lib/source-visibility.js', 'lib/text-budget.js']) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
+for (const file of ['lib/failopen.js', 'lib/source-visibility.js', 'lib/text-budget.js', "lib/state-contract.js"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 
 const syntheticCards = [
   ['守护', '守护进程应在 Agent 会话开始时启动。'],

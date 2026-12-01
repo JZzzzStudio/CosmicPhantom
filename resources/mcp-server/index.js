@@ -517,12 +517,23 @@ function text(t, isError = false) {
 function buildInstructions() {
   const parts = [];
   try {
-    const st = JSON.parse(readFileSync(join(ROOT, "current-state.json"), "utf8"));
-    parts.push(`【宇宙幻影接力状态 revision ${st.revision}】`);
-    if (st.objective) parts.push(`目标: ${st.objective}`);
-    if (st.summary) parts.push(`现状: ${st.summary}`);
-    if (Array.isArray(st.nextActions) && st.nextActions.length) parts.push(`下一步: ${st.nextActions.slice(0, 2).join(" / ")}`);
-    if (Array.isArray(st.decisions) && st.decisions.length) parts.push(`最近决策: ${st.decisions.slice(-2).join(" / ")}`);
+    // P3-02（2026-12-01）：走 loadCurrentState，与快照/recall 同一权威读法。
+    //   原先直接 JSON.parse 绕过校验，非法状态会被原样注入每次会话的系统提示。
+    const st = loadCurrentState(ROOT);
+    if (!existsSync(join(ROOT, "current-state.json"))) {
+      // 缺文件与"读到一份空状态"是两件事：前者必须显式报失败，不能伪装成 revision 0 的正常接力。
+      parts.push("接力状态读取失败: current-state.json 不存在（新实例尚未建立状态）");
+    } else if (st.invalid) {
+      parts.push(`接力状态非法，已拒绝注入: ${st.invalid.join("; ").slice(0, 160)}`);
+    } else if (st.revision === 0 && !st.objective && !st.summary) {
+      parts.push("接力状态尚未建立（revision 0）");
+    } else {
+      parts.push(`【宇宙幻影接力状态 revision ${st.revision}】`);
+      if (st.objective) parts.push(`目标: ${st.objective}`);
+      if (st.summary) parts.push(`现状: ${st.summary}`);
+      if (Array.isArray(st.nextActions) && st.nextActions.length) parts.push(`下一步: ${st.nextActions.slice(0, 2).join(" / ")}`);
+      if (Array.isArray(st.decisions) && st.decisions.length) parts.push(`最近决策: ${st.decisions.slice(-2).join(" / ")}`);
+    }
   } catch (error) {
     parts.push(`接力状态读取失败: ${String(error.message || error).slice(0, 160)}`);
   }

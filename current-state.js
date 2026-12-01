@@ -6,10 +6,10 @@
  * revision-checked, and atomically committed. inject.js only reads this state.
  */
 import { closeSync, existsSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { STATE_TTL_DAYS, stateItemKey } from "./lib/state-contract.js";
 
 export const STATE_FILE = "current-state.json";
 export const STATUS_VALUES = ["active", "blocked", "paused", "completed"];
@@ -169,20 +169,21 @@ export function updateCurrentState(root, patch, options = {}) {
 }
 
 // TTL 时间戳映射（2026-08-28 P2）：不改 current-state schema（宿主兼容优先），
-//   项内容 SHA 前 16 位 → 首次出现时间，落 state-timestamps.json；verify F15 读它报过期。
+//   项内容 SHA 前 16 位 → 最后确认时间，落 state-timestamps.json；verify F15 读它报过期。
+//   2026-12-01（P3-02）：键推导收敛到 lib/state-contract.js，与守卫侧共用同一份判据。
+//   此前三处各存一份公式，只改写入侧即让守卫静默零命中、自检仍绿（沙箱已实证）。
 function syncTimestamps(root, patch, next) {
   try {
     const tsFile = join(root, "state-timestamps.json");
     let map = {};
     try { map = JSON.parse(readFileSync(tsFile, "utf8")); } catch {}
-    const keyOf = (item) => createHash("sha256").update(String(item)).digest("hex").slice(0, 16);
     const now = new Date().toISOString();
     const touched = new Set(Object.keys(normalizePatch(patch || {})));   // patch 显式给出的字段 = 主动确认保留
     const nextMap = {};
-    for (const field of ["nextActions", "blockers"]) {
+    for (const field of Object.keys(STATE_TTL_DAYS)) {
       const confirmed = touched.has(field);
       for (const item of (next[field] || [])) {
-        const k = field + ":" + keyOf(item);
+        const k = stateItemKey(field, item);
         nextMap[k] = confirmed ? now : (map[k] || now);   // 语义=最后确认时间：重述同文也算确认（进行中任务不被误报过期）
       }
     }

@@ -46,6 +46,10 @@ try { memoryDomains = await import("./memory-domains.js"); } catch {}
 let memoryFeedback = null;
 try { memoryFeedback = await import("./lib/memory-feedback.js"); } catch {}
 import { summarize as failopenSummarize, FAILOPEN_THRESHOLDS } from "./lib/failopen.js";
+// P3-02（2026-12-01）：状态读法与 TTL 判据收敛到唯一真源。
+//   此前 verify/recall 各自 JSON.parse 绕过校验，且 TTL 键公式与写入侧各存一份（口径分叉即静默全绿）。
+import { loadCurrentState } from "./current-state.js";
+import { staleStateItems, untrackedStateItems } from "./lib/state-contract.js";
 // F23 单实现：lib/verify-absorbed.js。沙箱测试可能只复制根文件而不带 lib/，
 //   故用动态导入 + fail-open（缺失时 F23 跳过，不阻塞其他命令）；生产根有 lib，正常。
 let checkAbsorbedLedger = null;
@@ -1130,8 +1134,10 @@ function cmdVerify() {
     const agentsRaw = existsSync(join(ROOT, "AGENTS.md")) ? readFileSync(join(ROOT, "AGENTS.md"), "utf8") : "";
     const snapRev = agentsRaw.match(/<!-- snapshot-start -->[\s\S]*?revision (\d+)/);
     if (snapRev && existsSync(join(ROOT, "current-state.json"))) {
-      const st = JSON.parse(normalize(readFileSync(join(ROOT, "current-state.json"), "utf8")));
-      if (st.revision != null && +snapRev[1] !== st.revision) {
+      const st = loadCurrentState(ROOT);
+      if (st.invalid) {
+        stale.push(`current-state.json 非法，快照一致性无法判定：${st.invalid.join("; ").slice(0, 160)}`);
+      } else if (st.revision != null && +snapRev[1] !== st.revision) {
         stale.push(`AGENTS.md 快照 revision ${snapRev[1]} ≠ 状态 ${st.revision}（收尾漏跑 update-snapshot.js）`);
       }
     }
@@ -1471,20 +1477,22 @@ function cmdVerify() {
       }
     } catch {}
     // 状态项 TTL 守卫（F15 2026-08-28，Loci 教训"过期数据比没有数据更糟"）：
-    //   nextActions >30 天 / blockers >14 天未变 → stale（挂起会烂，显式暴露让下次收工清）。
+    //   阈值与键推导统一取自 lib/state-contract.js，与写入侧 current-state.js 共用同一份判据。
+    //   2026-12-01（P3-02）：原先本地再算一遍键，写入侧改口径即静默零命中（沙箱已实证假绿）。
+    //   现在键查不到不再静默跳过，而是显式报「时间戳缺失」，让口径分叉可见。
     try {
       const tf = join(ROOT, "state-timestamps.json");
       if (existsSync(tf)) {
         const map = JSON.parse(readFileSync(tf, "utf8"));
-        const st = JSON.parse(readFileSync(join(ROOT, "current-state.json"), "utf8"));
-        const keyOf = (item) => createHash("sha256").update(String(item)).digest("hex").slice(0, 16);
-        for (const item of (st.nextActions || [])) {
-          const t = map["nextActions:" + keyOf(item)];
-          if (t && (Date.now() - Date.parse(t)) / 86400000 > 30) stale.push(`nextActions 项 ${String(item).slice(0, 30)}… 已挂 30+ 天（TTL 过期，收尾时清或重述）`);
-        }
-        for (const item of (st.blockers || [])) {
-          const t = map["blockers:" + keyOf(item)];
-          if (t && (Date.now() - Date.parse(t)) / 86400000 > 14) stale.push(`blockers 项 ${String(item).slice(0, 30)}… 已阻塞 14+ 天（TTL 过期，解决或移除）`);
+        const st = loadCurrentState(ROOT);
+        if (st.invalid) {
+          stale.push(`current-state.json 非法，TTL 守卫无法判定：${st.invalid.join("; ").slice(0, 160)}`);
+        } else {
+          for (const hit of staleStateItems(st, map)) stale.push(hit.message);
+          const untracked = untrackedStateItems(st, map);
+          if (untracked.length) {
+            stale.push(`状态项时间戳缺失 ${untracked.length} 条（${untracked.slice(0, 2).map(u => `${u.field}:${u.item.slice(0, 20)}`).join("、")}）——写入侧与守卫侧键口径可能分叉，重跑 current-state.js update`);
+          }
         }
       }
     } catch {}
@@ -2672,12 +2680,16 @@ async function cmdRecall(query, days = 3, bytes = 3000) {  const parts = [];
     if (Array.isArray(p.forbidden) && p.forbidden.length) parts.push(`禁用词: ${p.forbidden.join(" / ")}`);
   } catch { parts.push("门禁（读取失败）"); }
   try {
-    const st = JSON.parse(readFileSync(join(ROOT, "current-state.json"), "utf8"));
-    parts.push(`## 当前状态（revision ${st.revision}）`);
-    if (st.objective) parts.push(`objective: ${st.objective}`);
-    if (st.summary) parts.push(`summary: ${st.summary}`);
-    if (Array.isArray(st.nextActions) && st.nextActions.length) parts.push(`nextActions: ${st.nextActions.map((x, i) => `${i + 1}.${x}`).join(" ")}`);
-    if (Array.isArray(st.blockers) && st.blockers.length) parts.push(`blockers: ${st.blockers.join(" / ")}`);
+    const st = loadCurrentState(ROOT);
+    if (st.invalid) {
+      parts.push(`## 当前状态（非法，已拒绝注入）：${st.invalid.join("; ").slice(0, 160)}`);
+    } else {
+      parts.push(`## 当前状态（revision ${st.revision}）`);
+      if (st.objective) parts.push(`objective: ${st.objective}`);
+      if (st.summary) parts.push(`summary: ${st.summary}`);
+      if (Array.isArray(st.nextActions) && st.nextActions.length) parts.push(`nextActions: ${st.nextActions.map((x, i) => `${i + 1}.${x}`).join(" ")}`);
+      if (Array.isArray(st.blockers) && st.blockers.length) parts.push(`blockers: ${st.blockers.join(" / ")}`);
+    }
   } catch { parts.push("## 当前状态（读取失败）"); }
   // 领域术语索引（读侧注入 2026-08-17）：新会话跑 recall 自动带 CONTEXT 术语名清单，
   //   低成本提示"存在领域语言"，细节按需读 .context/CONTEXT.md（F11 守卫盯回流新鲜度）
