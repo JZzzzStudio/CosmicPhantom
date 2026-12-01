@@ -74,6 +74,32 @@ console.log("\n[3] 纠错：旧版 superseded，默认只返回新版");
   ok("旧版仍可审计", showOld.status === 0 && showOld.data?.ok !== false && showOld.data?.memory?.state === "superseded", showOld.out.slice(0, 300));
 }
 
+console.log("\n[4] 来源不可用的卡必须能归档退场（2026-12-01 死结修复）");
+{
+  // 造一张锚点指向不存在事件的活跃卡：来源不可用 → 默认检索本来就取不到。
+  const dead = {
+    schema_version: 1, entity_id: "ent-dead", primary_domain: "project", domains: ["project"], scope: "workspace",
+    source: { kind: "legacy_migration", legacy_id: "20990101-0001", source_ref: "events.db:cp-evt-v2:" + "0".repeat(32) },
+    current_memory_id: "ent-dead-v1",
+    versions: [{ memory_id: "ent-dead-v1", version: 1, state: "active", content: "gamma dead source", content_sha256: sha("gamma dead source") }],
+    created_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z", audit: [],
+  };
+  const deadFile = join(INST, "domains", "project", "memories", "ent-dead.json");
+  writeFileSync(deadFile, JSON.stringify(dead, null, 2) + "\n");
+  const before = run(["domains", "search", "--query", "gamma", "--cross-domain"]);
+  ok("来源不可用的卡本就不进默认检索", !(before.data?.results || []).some((i) => i.memory_id === "ent-dead-v1"), JSON.stringify(before.data?.results));
+  const archived = run(["domains", "archive", "--id", "ent-dead-v1", "--user-confirmed", "--actor", "test"]);
+  ok("来源不可用也能归档（不再 SOURCE_UNAVAILABLE 死结）", archived.status === 0 && archived.data?.ok === true && archived.data?.state === "archived", archived.out.slice(0, 300));
+  const shown = run(["domains", "memory", "show", "--id", "ent-dead-v1"]);
+  // 修复只放宽 archive（降低暴露），**读取路径的来源门必须原样保留**：
+  // 归档不等于把无来源内容重新变得可读，否则就是借归档绕过隐私门。
+  ok("归档不放宽读取门：show 仍被来源门挡住", shown.data?.ok === false && shown.data?.code === "SOURCE_UNAVAILABLE", shown.out.slice(0, 300));
+  const auditRow = JSON.parse(readFileSync(deadFile, "utf8")).audit.find((a) => a.event === "archived");
+  ok("审计如实记录归档时来源不可用", auditRow && auditRow.source_visible === false, JSON.stringify(auditRow));
+  const again = run(["domains", "archive", "--id", "ent-dead-v1", "--user-confirmed", "--actor", "test"]);
+  ok("重复归档幂等", again.status === 0 && again.data?.idempotent === true, again.out.slice(0, 200));
+}
+
 rmSync(TMP, { recursive: true, force: true });
 console.log("\n" + (failures.length ? "FAIL " + failures.length : "PASS") + " — " + passed + " 项通过");
 if (failures.length) {

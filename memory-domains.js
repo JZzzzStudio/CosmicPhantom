@@ -791,7 +791,11 @@ export function archiveMemory(root, options = {}) {
   const actor = authorized(options, "记忆归档");
   return withWriteLock(root, (base) => {
     const located = locateEntity(base, options.memory_id), entity = located.entity;
-    assertEntitySourceVisible(base, entity);
+    // 归档是**降低**暴露：把当前版本移出默认出口，不向任何检索/注入返回正文。
+    // 因此这里**不查来源可见性**——原来查了，导致「来源坏掉的卡永远退不了场」的死结
+    // （2026-12-01 实测：无来源活跃卡 archive 返回 SOURCE_UNAVAILABLE，既隐藏不了也归档不了）。
+    // 读取/纠错/激活那些**会暴露内容**的操作仍然查。来源状态如实记进审计供追溯。
+    const sourceVisibleAtArchive = entitySourceVisible(sourceVisibility(base), entity);
     const current = currentVersion(entity);
     if (current.state === "archived") return { ok: true, write_state: "unchanged", idempotent: true, memory: current, path: located.path };
     if (current.state !== "active") fail("只有活跃版本可以归档", "MEMORY_NOT_ACTIVE");
@@ -799,7 +803,7 @@ export function archiveMemory(root, options = {}) {
     const updated = {
       ...entity, updated_at: at,
       versions: entity.versions.map((version) => version.memory_id === current.memory_id ? { ...version, state: "archived", archived_at: at, updated_at: at } : version),
-      audit: [...entity.audit, { event: "archived", at, actor, memory_id: current.memory_id }],
+      audit: [...entity.audit, { event: "archived", at, actor, memory_id: current.memory_id, source_visible: sourceVisibleAtArchive }],
     };
     atomicWrite(located.path, updated);
     return { ok: true, write_state: "committed", idempotent: false, memory_id: current.memory_id, previous_state: current.state, state: "archived", path: located.path };
