@@ -50,6 +50,8 @@ import { summarize as failopenSummarize, FAILOPEN_THRESHOLDS } from "./lib/failo
 //   此前 verify/recall 各自 JSON.parse 绕过校验，且 TTL 键公式与写入侧各存一份（口径分叉即静默全绿）。
 import { loadCurrentState } from "./current-state.js";
 import { staleStateItems, untrackedStateItems } from "./lib/state-contract.js";
+// CONTEXT 判据叶子是 CJS（消费者跨 CJS/ESM），默认导入再解构，不依赖具名导出探测。
+import contextContract from "./lib/context-contract.cjs";
 // F23 单实现：lib/verify-absorbed.js。沙箱测试可能只复制根文件而不带 lib/，
 //   故用动态导入 + fail-open（缺失时 F23 跳过，不阻塞其他命令）；生产根有 lib，正常。
 let checkAbsorbedLedger = null;
@@ -1631,21 +1633,18 @@ function cmdVerify() {
   } catch (e) { stale.push("⚠️ [F30] 蒸馏后置检查自身失败: " + (e.message || "").slice(0, 60)); }
   // F31 CONTEXT 术语表治理（2026-10-28 立，D-07）：同名重复或超软上限 → stale。
   //   F11 看新鲜度（是否回流），F31 看体积/重复（是否膨胀）；两者分工不重叠。
+  //   P3-02（2026-12-01）：阈值、归一化、术语行识别、重复分组全部取自 lib/context-contract.cjs，
+  //   与 context-lint.cjs 共用同一份判据。此前这里另写一遍 30720 与归一化正则，
+  //   改 lint 口径守卫仍按旧口径判 —— 与 TTL 键分叉同一类病灶。
   try {
     const ctx = join(ROOT, ".context", "CONTEXT.md");
     if (existsSync(ctx)) {
       const raw = readFileSync(ctx, "utf8");
       const bytes = Buffer.byteLength(raw);
-      const keys = new Map();
-      for (const line of raw.split(/\r?\n/)) {
-        const m = line.match(/^-\s*术语[：:]\s*(.+?)\s*$/);
-        if (!m) continue;
-        const k = m[1].toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
-        keys.set(k, (keys.get(k) || 0) + 1);
-      }
-      const dups = [...keys.entries()].filter(([, n]) => n > 1).map(([k]) => k);
+      const dups = contextContract.duplicateGroups(contextContract.parseContext(raw).terms).map((d) => d.key);
       if (dups.length) stale.push(`[F31] CONTEXT 同名术语重复 ${dups.length} 组（${dups.slice(0, 3).join("、")}）——合并到一处`);
-      if (bytes > 30720) stale.push(`[F31] CONTEXT ${(bytes / 1024).toFixed(1)}KB > 30KB 软上限——归档历史补记到 distilled/glossary-archive-YYYY-MM.md`);
+      const soft = contextContract.CONTEXT_SOFT_LIMIT;
+      if (bytes > soft) stale.push(`[F31] CONTEXT ${(bytes / 1024).toFixed(1)}KB > ${soft / 1024}KB 软上限——归档历史补记到 distilled/glossary-archive-YYYY-MM.md`);
     }
   } catch (e) { stale.push("⚠️ [F31] CONTEXT 术语检查自身失败: " + (e.message || "").slice(0, 60)); }
   // F32 事件→卡覆盖率（2026-10-28 立，E-3）：最近 30 天决策行 ≥5 且卡片覆盖 <80% → stale。

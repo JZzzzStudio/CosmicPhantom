@@ -22,7 +22,7 @@ fs.writeFileSync(path.join(ROOT, "current-state.json"), JSON.stringify({
   summary: "public synthetic state", completed: [], nextActions: [], blockers: [], decisions: [],
   workingFiles: [], verification: [],
 }, null, 2) + "\n", "utf8");
-for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
+for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/context-contract.cjs"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 
 const legacyMemory = path.join(ROOT, "memories", "legacy.md");
 fs.writeFileSync(legacyMemory, "---\nid: legacy-1\nscope: workspace\nstatus: 🟢当前\n---\n\nLEGACY_BASELINE_MARKER legacy card stays retrievable.\n", "utf8");

@@ -99,6 +99,14 @@ if (SKIP_STATE) {
 
 // ④ update-snapshot:必须在 update 之后(F6 顺序守卫);前置 resume-manifest 重戳
 //   (R1b 2026-09-01 拍板:rules/policy 演进后恢复门曾静默红 15 天——refresh 收进收尾链,不再依赖下次 distill)
+//   【为什么这里和 7/7 各 refresh 一次,不是冗余】(P3-02 2026-12-01 彩排实测量测)
+//   两次 refresh 服务**两个不同消费者**:
+//     · 本次(4 前置) → ⑤ maintain 的 mirror 会把 resume-manifest.json 拷进 backup/。
+//       实测 backup 里那份的 updatedBy 正是 wrapup-<actor>,即本步产物;删掉它,恢复备份里就是陈旧 manifest。
+//     · 7/7(末尾) → 活体 manifest,保证收尾结束时恢复门是 fresh。
+//   量测结论:本步之后没有任何步骤改动 SOURCE_FILES(core/rules.md、core/reply-style.md、
+//     reply-policy.json、.context/CONTEXT.md、MEMORY.md),两次 sources 完全一致。
+//   但"当前一致"不等于"可以删":删任一次都会让其中一个消费者拿到陈旧 manifest。故保留两次,把依赖写明。
 const rr = spawnSync(NODE, [join(ROOT, "resume-context.js"), "refresh", "--actor", `wrapup-${ACTOR}`, "--root", ROOT], { encoding: "utf8", timeout: 30000 });
 let refreshOk = rr.status === 0;
 try { refreshOk = JSON.parse((rr.stdout || "").trim()).ok !== false && refreshOk; } catch {}
@@ -122,10 +130,13 @@ run("6/7 change-ledger", "change-ledger.cjs", ["--root", ROOT], (out, r) => {
   return { ok: true, note: degraded ? `${note} | ⚠️ git 不可用:快照层降级(skipped-no-git),内容台账已留痕` : note };
 });
 
-// 7/7 胶囊刷新（2026-11-19，票 23）：把注入清单与当前文件对齐。
+// 7/7 胶囊刷新（2026-11-19，票 23）：把注入清单与当前文件对齐 —— 服务**活体 manifest**。
+//   与 4 前置那次不是冗余：那次服务 mirror 的恢复备份，详见 ④ 处量测说明。
 //   fail-open：失败只提示，不阻断前六步（refresh 失败不代表收尾失败）。
+//   P3-02（2026-12-01）：补 --actor，否则活体 manifest 记的是默认 "resume-context"，
+//   收尾归因丢失（备份那份有 wrapup-<actor>，活体那份反而没有）。
 try {
-  const r = spawnSync(process.execPath, [join(ROOT, "resume-context.js"), "refresh", "--root", ROOT], { encoding: "utf8", timeout: 60000 });
+  const r = spawnSync(NODE, [join(ROOT, "resume-context.js"), "refresh", "--actor", `wrapup-${ACTOR}`, "--root", ROOT], { encoding: "utf8", timeout: 60000 });
   if (r.status === 0) console.log("✅ 7/7 resume-context refresh");
   else console.log("⚠️ 7/7 resume-context refresh fail-open — " + String((r.stderr || r.stdout || "")).split("\n")[0].slice(0, 80));
 } catch (e) { console.log("⚠️ 7/7 resume-context refresh fail-open — " + String(e.message || e).slice(0, 80)); }
