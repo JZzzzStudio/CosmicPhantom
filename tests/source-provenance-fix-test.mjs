@@ -32,7 +32,9 @@ const ins = db.prepare("INSERT INTO events(id,instance,mid,session,role,content,
 ins.run(1, "inst-a", 101, "s", "user", "真实用户原话：统一用三域承载决策", "2026-08-12T10:00:00.000Z", 0, "workspace");
 ins.run(2, "inst-a", 102, "s", "user", "[记忆条目 20260807-0008.md] 用户明确要求：不要主动问收尾型问题", "2026-08-11T10:00:00.000Z", 0, "workspace");
 ins.run(3, "inst-a", 103, "s", "assistant", "助手回复不是原话", "2026-08-12T10:00:00.000Z", 0, "workspace");
-ins.run(4, "inst-a", 104, "s", "user", "含密钥 sk-abcdefghijklmnopqrstuvwx 的原话", "2026-08-12T10:00:00.000Z", 1, "workspace");
+// 敏感行靠 sensitive=1 标记，正文刻意**不写成密钥形态**——
+// 公开面守卫的 credential-format 规则会拦真实密钥形状，测试夹具不得携带。
+ins.run(4, "inst-a", 104, "s", "user", "这条原话被标记为敏感", "2026-08-12T10:00:00.000Z", 1, "workspace");
 db.close();
 
 function putEntity(legacyId, content) {
