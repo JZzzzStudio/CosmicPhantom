@@ -19,7 +19,7 @@ function copy(relative) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.copyFileSync(path.join(REAL, relative), target);
 }
-for (const file of ["identity-card.js", "inject-config.js", "inject.config.json", "current-state.js", "reply-policy.json", "resume-context.js", "inject.js", "memory-retrieval.js", "lib/failopen.js", "lib/source-visibility.js", "package.json"]) copy(file);
+for (const file of ["identity-card.js", "inject-config.js", "inject.config.json", "current-state.js", "reply-policy.json", "resume-context.js", "inject.js", "memory-retrieval.js", "lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "package.json"]) copy(file);
 fs.mkdirSync(path.join(SB, "daily"), { recursive: true });
 fs.mkdirSync(path.join(SB, "memories"), { recursive: true });
 writePublicState(SB);

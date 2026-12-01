@@ -37,7 +37,8 @@ function jparse(r) {
   // ---- 沙箱搭建 ----
   for (const f of ["events.js", "memory-cli.js", "memory-retrieval.js", "link-graph.js", "skills-sync.js", "session-adapter.js", "decision-cards.js", "validate.js", "embed.js", "embed-tokenizer.js"]) copy(f);
   copy("lib/failopen.js");
-  copy("lib/source-visibility.js");
+  copy("lib/text-budget.js");
+  copy("lib/source-visibility.js", "lib/text-budget.js");
   fs.writeFileSync(path.join(ROOT, "package.json"), JSON.stringify({ name: "cp-sandbox", type: "module", private: true }), "utf8");
   fs.mkdirSync(MEM, { recursive: true });
   fs.mkdirSync(path.join(ROOT, "daily"), { recursive: true });

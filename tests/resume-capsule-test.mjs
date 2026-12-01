@@ -10,7 +10,10 @@ const NODE = process.execPath, TMP = mkdtempSync(join(tmpdir(), "cp-capsule-"));
 let pass = 0, fail = 0;
 const ok = (n, c, d) => { c ? (pass++, console.log("  ✓ " + n)) : (fail++, console.log("  ✗ " + n + (d ? " — " + d : ""))); };
 const R = (args) => { const r = spawnSync(NODE, [join(TMP, "resume-context.js"), ...args, "--root", TMP], { encoding: "utf8", timeout: 60000 }); try { return JSON.parse((r.stdout || "").trim()); } catch { return { raw: r.stdout, err: r.stderr }; } };
+// resume-context 把 truncateUtf8 委托给 lib/text-budget.js（P3-02 共享判据，零依赖叶子模块）。
 for (const f of ["resume-context.js", "current-state.js"]) copyFileSync(join(REPO, f), join(TMP, f));
+mkdirSync(join(TMP, "lib"), { recursive: true });
+copyFileSync(join(REPO, "lib", "text-budget.js"), join(TMP, "lib", "text-budget.js"));
 for (const f of ["MEMORY.md", "reply-policy.json", "RESUME.md"]) if (existsSync(join(REPO, f))) copyFileSync(join(REPO, f), join(TMP, f));
 mkdirSync(join(TMP, "core"), { recursive: true }); mkdirSync(join(TMP, ".context"), { recursive: true }); mkdirSync(join(TMP, "memories"), { recursive: true });
 writeFileSync(join(TMP, "core/rules.md"), "# Public synthetic rules\n\nUse repository-owned test inputs only.\n");

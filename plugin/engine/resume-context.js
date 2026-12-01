@@ -8,8 +8,9 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync, readdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, relative, sep } from "node:path";
 import { homedir } from "node:os";
+import { truncateUtf8 } from "./lib/text-budget.js";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loadCurrentState, renderCurrentState } from "./current-state.js";
@@ -38,16 +39,9 @@ function sourcePath(root, relative) { return join(root, relative); }
 function sha256(file) { return createHash("sha256").update(readFileSync(file)).digest("hex"); }
 function readJson(file) { return JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")); }
 function xml(value) { return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
-function truncateUtf8(text, maxBytes) {
-  if (Buffer.byteLength(text) <= maxBytes) return text;
-  let low = 0, high = text.length;
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2);
-    if (Buffer.byteLength(text.slice(0, mid)) <= maxBytes) low = mid;
-    else high = mid - 1;
-  }
-  return text.slice(0, low);
-}
+// truncateUtf8 委托到 lib/text-budget.js 的共享实现（P3-02「旧命令委托到共享判据」）：
+//   本地副本缺少 String(value ?? "") 与 maxBytes<=0/非有限 的入口守卫，同名不同契约。
+//   注入预算与恢复预算必须用同一把尺子。
 function output(value) { process.stdout.write(JSON.stringify(value, null, 2) + "\n"); }
 
 function loadPolicy(root) {
@@ -86,33 +80,65 @@ export function inspectManifest(root) {
 // 纪律：任一项算不出 = BLOCKED，并指名缺什么；绝不返回「看起来正常」的胶囊。
 // 2026-11-19 修 A3：原 digest 只哈希 id 列表，改一张卡的内容、id 不变 → digest 不变（换机比对假绿）。
 //   现在对 memories/*.md 的文件名 + 原始字节做有序哈希，卡内容/文件集合任何变动都会变 diges。
+// P3-02（2026-12-01）：换机指纹必须覆盖两条 lane。
+//   原来只哈希 memories/*.md —— 迁移后 275/276 张卡住在 domains/，
+//   实测改一张域卡正文，cards.digest 纹丝不动（count 仍为 1），
+//   正是 2026-11-19 A3 想根治的「换机比对假绿」被迁移重新引入。
+//   现在：旧 lane 文件名+原始字节，域 lane 相对路径+原始字节，各自排序后有序哈希。
+function domainEntityFiles(root) {
+  const base = join(root, "domains");
+  if (!existsSync(base)) return [];
+  const out = [];
+  for (const domain of readdirSync(base).sort()) {
+    const dir = join(base, domain, "memories");
+    if (!existsSync(dir)) continue;
+    for (const f of readdirSync(dir).sort()) {
+      if (f.endsWith(".json")) out.push(join(dir, f));
+    }
+  }
+  return out;
+}
 function memoriesDigest(root) {
   const dir = join(root, "memories");
-  if (!existsSync(dir)) return null;
-  const files = readdirSync(dir).filter((f) => f.endsWith(".md")).sort();
-  if (!files.length) return null;
+  const legacy = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith(".md")).sort() : [];
+  const domain = domainEntityFiles(root);
+  if (!legacy.length && !domain.length) return null;
   const h = createHash("sha256");
-  for (const f of files) {
-    h.update(f);
+  for (const f of legacy) {
+    h.update("legacy:" + f);
     h.update("\u0000");
     h.update(readFileSync(join(dir, f)));
     h.update("\u0000");
   }
+  for (const abs of domain) {
+    h.update("domain:" + relative(root, abs).split(sep).join("/"));
+    h.update("\u0000");
+    h.update(readFileSync(abs));
+    h.update("\u0000");
+  }
   return h.digest("hex").slice(0, 16);
 }
+// 卡集合同样覆盖两条 lane（P3-02）：域实体用当前版本 memory_id 计数，
+//   否则换机胶囊报的卡数只是旧 lane 残留，与实例真实规模差两个数量级。
 function scanCardIds(root) {
   const dir = join(root, "memories");
-  if (!existsSync(dir)) return null;
   const ids = [];
-  for (const f of (readdirSync(dir) || [])) {
-    if (!f.endsWith(".md")) continue;
-    const text = readFileSync(join(dir, f), "utf8");
-    for (const line of text.split(String.fromCharCode(10))) {
-      const m = line.match(/^id:\s*(\S+)\s*$/);
-      if (m) ids.push(m[1]);
+  if (existsSync(dir)) {
+    for (const f of (readdirSync(dir) || [])) {
+      if (!f.endsWith(".md")) continue;
+      const text = readFileSync(join(dir, f), "utf8");
+      for (const line of text.split(String.fromCharCode(10))) {
+        const m = line.match(/^id:\s*(\S+)\s*$/);
+        if (m) ids.push(m[1]);
+      }
     }
   }
-  return ids.sort();
+  for (const abs of domainEntityFiles(root)) {
+    let entity;
+    try { entity = JSON.parse(readFileSync(abs, "utf8")); } catch { continue; }
+    if (entity && entity.current_memory_id) ids.push(String(entity.current_memory_id));
+  }
+  return ids.length ? ids.sort() : null;
 }
 function eventsCount(root) {
   const db = join(root, "events.db");

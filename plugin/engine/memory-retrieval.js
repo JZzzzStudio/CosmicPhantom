@@ -17,18 +17,11 @@ export function normalizeText(raw) {
   return String(raw ?? "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
 }
 
-export function truncateUtf8(value, maxBytes) {
-  const text = String(value ?? "");
-  if (!Number.isFinite(maxBytes) || maxBytes <= 0) return "";
-  if (Buffer.byteLength(text) <= maxBytes) return text;
-  let low = 0, high = text.length;
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    if (Buffer.byteLength(text.slice(0, middle)) <= maxBytes) low = middle;
-    else high = middle - 1;
-  }
-  return text.slice(0, low);
-}
+// 字节预算截断已收敛到 lib/text-budget.js（P3-02）。
+// 注意：纯 re-export **不会**在本模块作用域里产生绑定，模块内部调用会 ReferenceError；
+// 必须 import 进来再 export 出去，对外接口才不变、内部调用才可用。
+import { truncateUtf8 } from "./lib/text-budget.js";
+export { truncateUtf8 };
 
 // 英文词形归一（2026-11-19，P1-3）：只作用在拉丁词上，中文单字不动。
 // 目的：buy/bought、gift/presents、study/studies 这类同词不同形在 BM25 里是三个词，

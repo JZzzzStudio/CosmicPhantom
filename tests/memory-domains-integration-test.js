@@ -31,7 +31,7 @@ fs.writeFileSync(path.join(ROOT, "current-state.json"), JSON.stringify({
   workingFiles: [],
   verification: [],
 }, null, 2) + "\n", "utf8");
-for (const file of ["lib/failopen.js", "lib/source-visibility.js"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
+for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 
 const legacyMemory = path.join(ROOT, "memories", "legacy.md");
 const legacyCandidate = path.join(ROOT, "candidates", "legacy.json");

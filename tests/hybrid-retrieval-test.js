@@ -32,7 +32,7 @@ function run(script, args) {
 (async () => {
   try {
     for (const dir of [MEM, path.join(ROOT, "daily"), path.join(ROOT, "distilled"), path.join(ROOT, "embedding-db", "models")]) fs.mkdirSync(dir, { recursive: true });
-    for (const file of ["embed-tokenizer.js", "embed.js", "memory-retrieval.js", "memory-cli.js", "skills-sync.js", "link-graph.js", "package.json", "lib/failopen.js", "lib/source-visibility.js"]) copy(file);
+    for (const file of ["embed-tokenizer.js", "embed.js", "memory-retrieval.js", "memory-cli.js", "skills-sync.js", "link-graph.js", "package.json", "lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js"]) copy(file);
     const vocabFixture = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "你", "好", "world", "u", "##na", "##ff", "##able", "qq", "##qq", "##zz"];
     while (vocabFixture.length < 21128) vocabFixture.push(`[unused${vocabFixture.length}]`);
     fs.writeFileSync(path.join(ROOT, "embedding-db", "models", "vocab.txt"), vocabFixture.join("\n") + "\n", "utf8");
