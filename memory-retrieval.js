@@ -473,7 +473,11 @@ export function visibleLegacyEntries(root, entries) {
     sourcesVisible(allows, meta?.scope || "global", meta?.source, meta?.candidateSourceRef));
 }
 
-function mergeDomainDocs(legacyDocs, options) {
+// P2-01（2026-12-01）：导出为**唯一文档集判据**。
+//   建库（embed.js build）与检索（retrieveMemories / Hybrid）必须用同一份文档集，
+//   否则 cardsDigest / 覆盖校验永远对不上，混合检索静默退化为纯 BM25。
+//   此前三域迁移后建库仍只读 memories/，而检索侧已合并 domains/ → 297 条向量对 1 张旧卡。
+export function mergeDomainDocs(legacyDocs, options) {
   if (options.root) {
     const scope = options.scope ?? (options.domain || options.crossDomain || options.cross_domain ? "workspace" : undefined);
     legacyDocs = visibleLegacyEntries(options.root, legacyDocs)

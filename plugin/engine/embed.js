@@ -24,7 +24,7 @@ import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { loadVocab, tokenize } from "./embed-tokenizer.js";
-import { loadMemoryDocs } from "./memory-retrieval.js";
+import { loadMemoryDocs, mergeDomainDocs } from "./memory-retrieval.js";
 
 // 仅当本文件是入口时才跑 CLI（被 import 时绝不能向 stdout 输出任何东西）
 const isMain = Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
@@ -167,7 +167,9 @@ export function fingerprint(raw) {
  * embedFn 可注入（测试用 stub，规避真实模型）。
  */
 export async function buildStore(memoryDir, embedFn, options = {}) {
-  const docs = loadMemoryDocs(memoryDir);
+  // P2-01（2026-12-01）：允许传入与检索侧同源的文档集。
+  //   不传时保持旧行为（只读 memories/），既有测试与调用方不受影响。
+  const docs = options.docs || loadMemoryDocs(memoryDir);
   const modelMeta = options.modelMeta || modelDescriptor(memoryDir);
   const existing = loadVectorStore(memoryDir) || {};
   const reusable = existing.schemaVersion === 2 && existing.modelMeta
@@ -221,7 +223,15 @@ if (isMain && cmd === "query" && arg3) {
   if (!modelAvailable(MEM_DIR)) {
     out({ error: "模型资产缺失（embedding-db/models/model.onnx 不存在）。获取路径：curl -L 下载 ModelScope 镜像 Xenova/bge-small-zh-v1.5 仓的 onnx/model.onnx 放进该目录（备用：有网机器跑 tools/export-bge-small-zh-onnx.py）；未到位前检索自动降级纯 BM25。" });
   } else {
-    buildStore(MEM_DIR, async (doc) => embedText(doc.body, MEM_DIR)).then(r => out({ built: true, ...r, store: storePathFor(MEM_DIR) }))
+    // P2-01（2026-12-01）：建库文档集 = 检索侧同一判据（mergeDomainDocs + root）。
+    //   原来只 loadMemoryDocs(MEM_DIR)：三域迁移后检索已合并 domains/，建库却仍只读旧 lane
+    //   → 向量 297 条对记忆 1 张，cardsDigest 永远不符，混合检索静默退化纯 BM25。
+    //   --legacy-only 保留旧口径作为逃生开关（同集对比时用得上）。
+    const legacyOnly = process.argv.includes("--legacy-only");
+    const merged = legacyOnly ? { docs: loadMemoryDocs(MEM_DIR) } : mergeDomainDocs(loadMemoryDocs(MEM_DIR), { root: ROOT });
+    const docs = merged.docs;
+    buildStore(MEM_DIR, async (doc) => embedText(doc.body, MEM_DIR), { docs })
+      .then(r => out({ built: true, ...r, docSet: { total: docs.length, lane: legacyOnly ? "legacy-only" : (merged.domainMode || "legacy"), domainFallback: merged.domainFallback || null }, store: storePathFor(MEM_DIR) }))
       .catch(e => out({ built: false, error: String(e.message || e) }));
   }
 } else if (isMain && cmd === "fetch") {

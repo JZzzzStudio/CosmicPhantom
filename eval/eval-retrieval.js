@@ -3,6 +3,15 @@
  * eval-retrieval.js — 检索黄金集跑分器（P1-1，2026-08-28）
  *
  * 用法：node eval-retrieval.js [--root <r>] [--k 5] [--case G-001,G-002]
+ *                            [--bm25-only] [--abstain] [--legacy-only]
+ *
+ * P2-01（2026-12-01）：
+ *   · 检索选项带 root → 与建库侧同判据合并 domains/。原来只传 memoryDir，
+ *     三域迁移后等于「在 1 张旧卡上跑黄金集」，分数不代表活跃卡集合。
+ *   · scope.docSet 记录本次文档集（总数/旧 lane/域 lane/模式/降级原因），
+ *     两次跑分必须对同一集合才可比。
+ *   · 逐题记 ms，汇总 avgMs/p95Ms；--abstain 时记 no-answer 题的弃权率。
+ *   · --legacy-only 为逃生开关，用于隔离域层影响做同集对比。
  *
  * 指标（0812 对标 P0-P1 建议）：
  *   Recall@K      期望集合命中率（逐题：|命中|/|期望|，宏平均）
@@ -18,7 +27,7 @@
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { retrieveMemories, retrieveMemoriesHybrid } from "../memory-retrieval.js";
+import { retrieveMemories, retrieveMemoriesHybrid, mergeDomainDocs, loadMemoryDocs } from "../memory-retrieval.js";
 import { uniqueBinaryNdcg } from "./retrieval-metrics.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -27,10 +36,22 @@ const get = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : un
 const ROOT = get("--root") || join(__dirname, "..");
 const K = Number(get("--k") || 5);
 const BM25_ONLY = args.includes("--bm25-only");
+// P2-01（2026-12-01）：弃权是 opt-in（search --abstain 同口径），评测要能单独量它。
+const ABSTAIN = args.includes("--abstain");
+// 逃生开关：只评旧 lane，用于「同集对比」时隔离域层影响。
+const LEGACY_ONLY = args.includes("--legacy-only");
 const only = get("--case") ? get("--case").split(",") : null;
 const MEMORY_DIR = join(ROOT, "memories");
+// 检索选项必须与建库侧同判据：带 root 才会合并 domains/。
+//   原来只传 memoryDir → mergeDomainDocs 直接返回旧 lane，
+//   三域迁移后等于「在 1 张旧卡上跑黄金集」，分数再高也不代表活跃卡集合。
+const RETRIEVE_OPTS = LEGACY_ONLY ? { memoryDir: MEMORY_DIR } : { memoryDir: MEMORY_DIR, root: ROOT };
 
-const setName = get("--set") === "heldout" ? "golden-heldout.json" : get("--set") === "adversarial" ? "golden-adversarial.json" : "golden-set.json";
+// --set <name> → golden-<name>.json；缺省 golden-set.json。
+//   P2-01：三域活跃卡集的题目锚在迁移后的 memory_id 上，与公开三套题集分开存放
+//   （公开仓不放真实记忆内容），故需要能按名加载实例本地题集。
+const SET = get("--set");
+const setName = !SET ? "golden-set.json" : SET === "golden" ? "golden-set.json" : `golden-${SET}.json`;
 const gold = JSON.parse(readFileSync(join(__dirname, setName), "utf8"));
 let cases = only ? gold.cases.filter(c => only.includes(c.id)) : gold.cases;
 // heldout 集：期望为关键词级锚（expect_keyword），命中判定=结果 id/路径/标题/snippet 含任一关键词
@@ -63,15 +84,17 @@ function ndcgFor(results, expect, k) {
 
 async function main() {
   // 期望条目状态映射：conflict 判定需要知道期望是否本身就是 🕰️过去（期望即过去 ≠ 冲突）
-  const { loadMemoryDocs } = await import("../memory-retrieval.js");
-  const statusById = new Map(loadMemoryDocs(MEMORY_DIR).map(d => [d.meta?.id, d.meta?.status || "🟢当前"]));
+  const statusById = new Map(mergeDomainDocs(loadMemoryDocs(MEMORY_DIR), RETRIEVE_OPTS).docs.map(d => [d.meta?.id, d.meta?.status || "🟢当前"]));
   const rows = [];
   for (const c of cases) {
     let result = null, mode = "bm25";
+    const opts = { ...RETRIEVE_OPTS, top: K, ...(ABSTAIN ? { abstain: true } : {}) };
+    const t0 = process.hrtime.bigint();
     if (!BM25_ONLY) {
-      try { result = await retrieveMemoriesHybrid(c.query, { memoryDir: MEMORY_DIR, top: K }); if (result) mode = "hybrid"; } catch {}
+      try { result = await retrieveMemoriesHybrid(c.query, opts); if (result) mode = "hybrid"; } catch {}
     }
-    if (!result) result = retrieveMemories(c.query, { memoryDir: MEMORY_DIR, top: K });
+    if (!result) result = retrieveMemories(c.query, opts);
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
     const results = result.results || [];
     const expect = c.expect || [];
     const { firstRank, hitSet } = hitRank(results, expect);
@@ -92,6 +115,10 @@ async function main() {
       strictTop1Pass: c.strict_top1 ? !!(results[0] && isMatch(results[0], expect)) : undefined,
       strictTop3Pass: c.strict_top3 ? results.slice(0, 3).some(r => isMatch(r, expect)) : undefined,
       bytes,
+      ms: +ms.toFixed(1),
+      verdict: result.verdict || undefined,
+      abstained: result.verdict === "no_evidence" || undefined,
+      domainFallback: result.domain_fallback || undefined,
       note: c.note,
     });
   }
@@ -115,13 +142,29 @@ async function main() {
     strictTop3Total: rows.filter(r => r.strictTop3Pass !== undefined).length,
     strictTop3Fail: rows.filter(r => r.strictTop3Pass === false).map(r => r.id),
     avgBytes: Math.round(rows.reduce((s, r) => s + r.bytes, 0) / rows.length),
+    // P2-01：耗时与弃权必须与命中率同表记录，否则「更准但更慢」无法判定
+    avgMs: +(rows.reduce((s, r) => s + r.ms, 0) / rows.length).toFixed(1),
+    p95Ms: +([...rows.map(r => r.ms)].sort((a, b) => a - b)[Math.min(rows.length - 1, Math.floor(rows.length * 0.95))] || 0).toFixed(1),
+    abstainEnabled: ABSTAIN,
+    noAnswerCases: irr.length,
+    abstainedOnNoAnswer: irr.filter(r => r.abstained).length,
+    abstainRate: irr.length ? +(irr.filter(r => r.abstained).length / irr.length).toFixed(4) : null,
     failList: rows.filter(r => (r.recall !== null && r.recall < 1) || r.forbidHit).map(r => r.id),
   };
+  // 文档集指纹：证明「同一活跃卡集合」，而不是各跑各的
+  const docSet = mergeDomainDocs(loadMemoryDocs(MEMORY_DIR), RETRIEVE_OPTS);
   const scope = {
-    set: get("--set") === "heldout" ? "heldout" : get("--set") === "adversarial" ? "adversarial" : "golden",
+    set: SET || "golden",
     questions: cases.length,
     k: Number(get("--k") || 5),
-    note: "仅代表该题集；不可外推为通用记忆能力",
+    docSet: {
+      total: docSet.docs.length,
+      legacy: docSet.docs.filter(d => d.meta?.lane !== "domain").length,
+      domain: docSet.docs.filter(d => d.meta?.lane === "domain").length,
+      mode: LEGACY_ONLY ? "legacy-only" : (docSet.domainMode || "legacy"),
+      fallback: docSet.domainFallback || null,
+    },
+    note: "仅代表该题集与该文档集；不可外推为通用记忆能力",
   };
   process.stdout.write(JSON.stringify({ scope, summary, rows }, null, 2) + "\n");
 }
