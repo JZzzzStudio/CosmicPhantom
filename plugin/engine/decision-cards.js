@@ -50,13 +50,42 @@ function parseSessionTs(lines, idx) {
   return null;
 }
 
-// 只对旧卡正文判重。
+// 三域实体索引（P1-05，2026-12-01）：迁移后决策正文住在 domains/，
+// 判重只看 memories/ 会把已迁移的决策**再建一张兄弟卡**。
+// 刻意**不过滤可见性与状态**：隐藏卡、归档卡同样算"已存在"，否则同步器会把它们复活成重复卡。
+// 坏 JSON / 缺目录一律跳过（fail-open），不阻断旧 lane 的自动管道。
+function domainIndex() {
+  const bodies = [], legacyIds = [];
+  const base = join(ROOT, "domains");
+  if (!existsSync(base)) return { bodies, legacyIds };
+  for (const domain of readdirSync(base)) {
+    const dir = join(base, domain, "memories");
+    if (!existsSync(dir)) continue;
+    for (const file of readdirSync(dir)) {
+      if (!file.endsWith(".json")) continue;
+      let entity;
+      try { entity = JSON.parse(readFileSync(join(dir, file), "utf8")); } catch { continue; }
+      const current = (entity.versions || []).find(v => v.memory_id === entity.current_memory_id);
+      if (current && typeof current.content === "string") bodies.push(current.content.trim());
+      const lid = entity.source && entity.source.legacy_id;
+      if (typeof lid === "string") legacyIds.push(lid);
+    }
+  }
+  return { bodies, legacyIds };
+}
+
+// 判重覆盖两条 lane：旧 memories 卡 + 三域实体当前版本。
 function existingIndex() {
   const keys = new Set();
   const bodies = [];
-  if (!existsSync(MEM_DIR)) return { keys, bodies };
-  for (const e of listMemoryEntries(MEM_DIR)) {
-    const body = e.raw.replace(/^---[\s\S]*?---/, "").trim();
+  if (existsSync(MEM_DIR)) {
+    for (const e of listMemoryEntries(MEM_DIR)) {
+      const body = e.raw.replace(/^---[\s\S]*?---/, "").trim();
+      keys.add(body.slice(0, 20));
+      bodies.push(body);
+    }
+  }
+  for (const body of domainIndex().bodies) {
     keys.add(body.slice(0, 20));
     bodies.push(body);
   }
@@ -91,12 +120,21 @@ function processDate(date) {
   const prefix = date.replace(/-/g, "");
   const srcTag = `daily/${date}.md`;
   const batchUsed = new Set();   // 批次内已分配序号（含磁盘已占用，撞号自动进位不放弃生成）
+  // 三域实体保留的旧号也要占位（P1-05）：迁移后 20261028-0004 这类 id 只存在于 domains/，
+  // 只枚举 memories/ 会让新卡撞上已迁移的历史号。
+  const domainUsed = new Set();
+  for (const lid of domainIndex().legacyIds) {
+    const m = String(lid).match(new RegExp(`^${prefix}-(\\d{4})$`));
+    if (m) domainUsed.add(+m[1]);
+  }
   const nextId = () => {
     // P1-6 修复(2026-08-29):id 全库唯一——按条目枚举（桶条目+子目录遗留卡），否则新卡撞历史归档 id
-    const usedIds = new Set();
-    for (const e of listMemoryEntries(MEM_DIR)) {
-      const m = String(e.id || "").match(new RegExp(`^${prefix}-(\\d{4})$`));
-      if (m) usedIds.add(+m[1]);
+    const usedIds = new Set(domainUsed);
+    if (existsSync(MEM_DIR)) {
+      for (const e of listMemoryEntries(MEM_DIR)) {
+        const m = String(e.id || "").match(new RegExp(`^${prefix}-(\\d{4})$`));
+        if (m) usedIds.add(+m[1]);
+      }
     }
     let n = 1; while (usedIds.has(n) || batchUsed.has(n)) n++;
     batchUsed.add(n);
