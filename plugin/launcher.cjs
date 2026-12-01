@@ -131,7 +131,7 @@ function transition(next, event) {
 function uninstall() {
   const current = readState(instance);
   if (!current) return output({ ok: true, action: "uninstall", instance, preserved: [], note: "实例未配置，未删除数据" });
-  if (dryRun || !yes) return output({ ok: true, dryRun: true, action: "uninstall", instance, preserve: ["events.db", "memories", "candidates", ".cp"], hint: "加 --yes 才会标记插件卸载；本命令不会删除实例数据" });
+  if (dryRun || !yes) return output({ ok: true, dryRun: true, action: "uninstall", instance, preserve: ["events.db", "memories", "domains", "candidates", "daily", "distilled", "data", "work", ".cp"], hint: "加 --yes 才会标记插件卸载；本命令不会删除实例数据" });
   output({ ok: true, action: "uninstall", instance, state: writeState(instance, { desiredState: "uninstalled", effectiveState: "uninstalled", installedVersion: null }, "uninstall"), preserved: fs.existsSync(instance) ? fs.readdirSync(instance).filter((name) => name !== ".cp") : [] });
 }
 function sync() {
@@ -292,7 +292,7 @@ function upgrade() {
   const current = readState(instance);
   if (!current) return fail("NOT_CONFIGURED", "实例尚未配置");
   const backup = path.join(instancePaths(instance).backups, `${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomBytes(3).toString("hex")}`);
-  if (dryRun || !yes) return output({ ok: true, dryRun: true, action: "upgrade", from: current.installedVersion, to: incoming.version, backup, preserve: ["events.db", "memories", "candidates", ".cp"] });
+  if (dryRun || !yes) return output({ ok: true, dryRun: true, action: "upgrade", from: current.installedVersion, to: incoming.version, backup, preserve: ["events.db", "memories", "domains", "candidates", "daily", "distilled", "data", "work", ".cp"] });
   fs.mkdirSync(backup, { recursive: true });
   atomicJson(path.join(backup, "upgrade.json"), { from: current.installedVersion, to: incoming.version, createdAt: new Date().toISOString(), pluginRoot: PLUGIN_ROOT });
   output({ ok: false, code: "UPGRADE_PACKAGE_READY", message: "P0 已完成升级预检和备份目录创建；实际替换插件目录需由分发层执行，未触碰实例数据。", backup, instance });
