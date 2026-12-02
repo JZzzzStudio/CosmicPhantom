@@ -14,7 +14,7 @@
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { renderRecovery } from "./resume-context.js";
+import { renderRecovery, renderRecoveryReport } from "./resume-context.js";
 import { buildIdentityCard } from "./identity-card.js";
 import { loadInjectConfig } from "./inject-config.js";
 import { retrieveMemories, retrieveMemoriesHybrid, truncateUtf8 } from "./memory-retrieval.js";
@@ -125,11 +125,13 @@ function main() {
   function renderInject(result) {
     try {
       if (result.domain_fallback) process.stderr.write(`⚠️ 三域检索已回退到旧记忆（${result.domain_fallback.reason}）\n`);
-      const card = buildIdentityCard(ROOT, identityOptions);
-      const recovery = renderRecovery(ROOT, config.recoveryBytes);
+      // 2026-12-02（P2）：同一次输出只留一份。门禁归身份卡，状态/来源新鲜度归恢复胶囊。
+      const card = buildIdentityCard(ROOT, { ...identityOptions, includeState: false });
+      const recovery = renderRecoveryReport(ROOT, config.recoveryBytes, { includePolicy: false });
       // 2026-12-02：省略必须外报。原先丢弃项算完即弃，调用方无从知道少了什么。
-      if (Array.isArray(card.stateOmitted) && card.stateOmitted.length) {
-        const detail = card.stateOmitted.map(item => `${item.label} ${item.count} 条`).join(" / ");
+      const omitted = [...(card.stateOmitted || []), ...(recovery.omitted || [])];
+      if (omitted.length) {
+        const detail = omitted.map(item => `${item.label} ${item.count} 条`).join(" / ");
         process.stderr.write(`⚠️ 注入省略：${detail}；展开：memory-cli.js current show\n`);
       }
       const items = result.results.map(item => ({ status: item.status, title: item.title, path: item.path, snippet: item.snippet, domain: item.meta?.lane === "domain" ? item.meta.domain : undefined }));
@@ -143,12 +145,12 @@ function main() {
       } else if (card.bytes > card.budget * config.warnAt) {
         process.stderr.write(`⚠️ 身份卡接近预算（${card.bytes}/${card.budget}B，warnAt ${config.warnAt}）\n`);
       }
-      if (Buffer.byteLength(recovery) > config.recoveryBytes * config.warnAt) {
-        process.stderr.write(`⚠️ 恢复胶囊接近预算（${Buffer.byteLength(recovery)}/${config.recoveryBytes}B）\n`);
+      if (recovery.bytes > config.recoveryBytes * config.warnAt) {
+        process.stderr.write(`⚠️ 恢复胶囊接近预算（${recovery.bytes}/${config.recoveryBytes}B）\n`);
       }
-      process.stdout.write(`${card.text}\n${lensBlock}${recovery}\n${memoryBlock}`);
+      process.stdout.write(`${card.text}\n${lensBlock}${recovery.text}\n${memoryBlock}`);
     } catch (error) {
-      const card = buildIdentityCard(ROOT, identityOptions);
+      const card = buildIdentityCard(ROOT, { ...identityOptions, includeState: false });
       process.stdout.write(`${card.text}\n<!-- inject-error: ${String(error.message || error).replace(/</g, "&lt;")} -->\n`);
     }
   }

@@ -103,7 +103,7 @@ export function buildIdentityCard(root, options = {}) {
     const quotas = {};
     for (const [key, value] of Object.entries(flexible)) quotas[key] = Math.floor(value * scale);
     const profile = profileBlock(root, quotas.profile);
-    const stateBlock = renderStateBlock(state, {
+    const stateBlock = options.includeState === false ? { text: "", omitted: [] } : renderStateBlock(state, {
       quota: quotas.state,
       sections: ["nextActions", "blockers", "completed", "decisions"],
       escape: escapeXml, freshness: true, root,

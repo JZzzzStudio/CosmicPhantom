@@ -13,7 +13,8 @@ import { homedir } from "node:os";
 import { truncateUtf8 } from "./lib/text-budget.js";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { loadCurrentState, renderCurrentState } from "./current-state.js";
+import { loadCurrentState } from "./current-state.js";
+import { renderStateBlock } from "./lib/state-render.js";
 
 const POLICY_FILE = "reply-policy.json";
 const MANIFEST_FILE = "resume-manifest.json";
@@ -218,17 +219,37 @@ function renderPolicy(policy) {
   ].join("\n");
 }
 
-export function renderRecovery(root, maxBytes = DEFAULT_BYTES) {
+/**
+ * 恢复胶囊：返回正文 + 省略清单，供上层去重与报告。
+ * options.includePolicy=false 时只输出状态与来源新鲜度（inject 已有门禁块时用）。
+ */
+export function renderRecoveryReport(root, maxBytes = DEFAULT_BYTES, options = {}) {
   const policy = loadPolicy(root);
   const manifest = inspectManifest(root);
   const state = loadCurrentState(root);
-  const stateBlock = renderCurrentState(root, Math.floor(maxBytes * 0.62));
-  const policyBlock = policy.error ? `【回复门禁不可用】${xml(policy.error)}` : renderPolicy(policy);
-  const body = `<context-recovery source="cosmic-phantom" policy-revision="${xml(policy.revision || "?")}" state-revision="${xml(state.revision)}" source-status="${xml(manifest.status)}">\n${policyBlock}\n${stateBlock}</context-recovery>\n`;
-  if (Buffer.byteLength(body) <= maxBytes) return body;
-  const suffix = "\n[recovery truncated; run resume-context.js show for full local state]\n</context-recovery>\n";
-  const limit = Math.max(0, maxBytes - Buffer.byteLength(suffix));
-  return truncateUtf8(body, limit) + suffix;
+  const includePolicy = options.includePolicy !== false;
+  const policyBlock = includePolicy ? (policy.error ? `【回复门禁不可用】${xml(policy.error)}` : renderPolicy(policy)) : "";
+  const head = `<context-recovery source="cosmic-phantom" policy-revision="${xml(policy.revision || "?")}" state-revision="${xml(state.revision)}" source-status="${xml(manifest.status)}">\n`;
+  const tail = "\n</context-recovery>\n";
+  const stateHead = `<current-state source="cosmic-phantom" revision="${state.revision}" updated-at="${xml(state.updatedAt)}">\n`;
+  const stateTail = "\n</current-state>";
+  const reserved = Buffer.byteLength(head + tail + stateHead + stateTail) + (policyBlock ? Buffer.byteLength(policyBlock) + 1 : 0);
+  const quota = Math.max(0, maxBytes - reserved);
+  const block = renderStateBlock(state, { quota, sections: "all", freshness: true, root });
+  // 保留 <current-state> 容器：下游解析与测试靠它定位状态块，去掉它等于静默改契约。
+  const stateText = block.text ? `${stateHead}${block.text}${stateTail}` : "";
+  let policyText = policyBlock;
+  if (policyText && Buffer.byteLength(policyText) > maxBytes - Buffer.byteLength(head + tail)) {
+    // 门禁是刚性块：装不下时显式声明，而不是静默切掉规则。
+    const marker = "\n[recovery truncated: reply policy exceeds budget]\n";
+    policyText = truncateUtf8(policyText, Math.max(0, maxBytes - Buffer.byteLength(head + tail + marker))) + marker;
+  }
+  const text = `${head}${policyText ? `${policyText}\n` : ""}${stateText}${tail}`;
+  return { text, omitted: block.omitted, bytes: Buffer.byteLength(text) };
+}
+
+export function renderRecovery(root, maxBytes = DEFAULT_BYTES) {
+  return renderRecoveryReport(root, maxBytes).text;
 }
 
 function main() {
