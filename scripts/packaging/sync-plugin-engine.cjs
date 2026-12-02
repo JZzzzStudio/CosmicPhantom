@@ -21,5 +21,17 @@ for (const relative of [...files, ...dirs]) {
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.copyFileSync(source, destination);
 }
+// 清理不再属于引擎的陈旧副本（2026-12-03）：只删本次清单之外的文件，防止已删模块残留在包里。
+const keep = new Set([...files, ...dirs, "package.json"]);
+function prune(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, entry.name);
+    if (entry.isDirectory()) { prune(p); continue; }
+    const rel = path.relative(target, p).split(path.sep).join("/");
+    if (!keep.has(rel)) fs.unlinkSync(p);
+  }
+}
+prune(target);
+
 fs.writeFileSync(path.join(target, "package.json"), JSON.stringify({ name: "cosmic-phantom-engine", private: true, type: "module", version: require(path.join(root, "package.json")).version }, null, 2) + "\n", "utf8");
 console.log(JSON.stringify({ ok: true, target, files: files.length + dirs.length }));
