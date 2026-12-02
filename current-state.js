@@ -206,7 +206,7 @@ export function renderCurrentState(root, maxBytes = 3072) {
   const tail = "\n</current-state>\n";
   const budget = Math.max(0, maxBytes - Buffer.byteLength(head + tail));
   // 2026-12-02：改走唯一渲染器。原实现按字符比例切，会切断半行且不说丢了哪几条。
-  const block = renderStateBlock(state, { quota: budget, sections: "all", escape: xml, labels: "raw" });
+  const block = renderStateBlock(state, { quota: budget, sections: "all", escape: xml, labels: "raw", freshness: true, root });
   return head + block.text + tail;
 }
 

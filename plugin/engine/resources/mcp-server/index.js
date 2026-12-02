@@ -531,7 +531,7 @@ function buildInstructions() {
     } else {
       parts.push(`【宇宙幻影接力状态 revision ${st.revision}】`);
       // 2026-12-02：改走唯一渲染器，取消“只取 2 条”与“决定塞入常驻”。
-      const block = renderStateBlock(st, { quota: 700, sections: ["nextActions", "blockers", "completed"] });
+      const block = renderStateBlock(st, { quota: 700, sections: ["nextActions", "blockers", "completed"], freshness: true, root: ROOT });
       if (block.text) parts.push(block.text);
     }
   } catch (error) {

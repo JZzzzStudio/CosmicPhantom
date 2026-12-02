@@ -106,7 +106,7 @@ export function buildIdentityCard(root, options = {}) {
     const stateBlock = renderStateBlock(state, {
       quota: quotas.state,
       sections: ["nextActions", "blockers", "completed", "decisions"],
-      escape: escapeXml,
+      escape: escapeXml, freshness: true, root,
     });
     const active = truncateUtf8(activeMemory, quotas.active);
     const body = [

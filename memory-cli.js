@@ -2686,7 +2686,7 @@ async function cmdRecall(query, days = 3, bytes = 3000) {  const parts = [];
     } else {
       parts.push(`## 当前状态（revision ${st.revision}）`);
       // 2026-12-02：改走唯一渲染器，不再自行拼接字段（原先丢 completed/decisions 等且无省略说明）。
-      const block = renderStateBlock(st, { quota: 1200, sections: ["nextActions", "blockers", "completed"] });
+      const block = renderStateBlock(st, { quota: 1200, sections: ["nextActions", "blockers", "completed"], freshness: true, root: ROOT });
       if (block.text) parts.push(block.text);
     }
   } catch { parts.push("## 当前状态（读取失败）"); }

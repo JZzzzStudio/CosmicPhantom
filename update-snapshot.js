@@ -39,7 +39,7 @@ function buildSnapshot() {
       // 2026-12-02：快照改走唯一渲染器。原实现只写 revision/目标/下一步≤2/决策≤2，
       //   丢掉 summary、completed、blockers、verification；而快照正是新会话开场必读的那一段。
       parts.push(`- 接力状态（revision ${st.revision}）:`);
-      const block = renderStateBlock(st, { quota: 1400, sections: "all" });
+      const block = renderStateBlock(st, { quota: 1400, sections: "all", freshness: true, root: ROOT });
       for (const line of block.text.split("\n")) if (line) parts.push(`  ${line}`);
     }
   } catch (e) { parts.push(`- 状态读取失败：${e.message}`); }
