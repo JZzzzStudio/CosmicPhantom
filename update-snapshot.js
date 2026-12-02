@@ -39,7 +39,9 @@ function buildSnapshot(projectBinding) {
       // 2026-12-02：快照改走唯一渲染器。原实现只写 revision/目标/下一步≤2/决策≤2，
       //   丢掉 summary、completed、blockers、verification；而快照正是新会话开场必读的那一段。
       const empty = st.revision === 0 && !st.objective && !st.summary;
-      parts.push(empty ? "- 状态尚未建立（revision 0）:" : `- 接力状态（revision ${st.revision}）:`);
+      // 快照必须写清是哪个项目的第几版，否则多项目时无法判定它属于谁（2026-12-02 P4）。
+      const label = projectBinding?.bound ? ` · ${projectBinding.project.id}` : "";
+      parts.push(empty ? `- 状态尚未建立（revision 0${label}）:` : `- 接力状态（revision ${st.revision}${label}）:`);
       const block = renderStateBlock(st, { quota: 1400, sections: "resident", freshness: true, root: ROOT, project: projectBinding });
       for (const line of block.text.split("\n")) if (line) parts.push(`  ${line}`);
     }

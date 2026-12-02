@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, cpSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { stateItemKey } from "../lib/state-contract.js";
 
 const REPO = join(import.meta.dirname, "..");
 const SB = mkdtempSync(join(tmpdir(), "cp-relay-guards-"));
@@ -79,6 +80,25 @@ try {
   });
   const resident = parse(cli(["verify"], withDecision).stdout);
   ok("决定混进常驻时触发 DECISION_IN_RESIDENT", faults(resident).has("DECISION_IN_RESIDENT"), JSON.stringify(resident.relay));
+
+  // 分片后的 TTL 守卫：时间戳按项目查，不能静默失明。
+  const dayAgo = (n) => new Date(Date.now() - n * 86400000).toISOString();
+  mkdirSync(join(ROOT, "state-timestamps"), { recursive: true });
+  writeFileSync(join(ROOT, "state-timestamps", "demo.json"), JSON.stringify({
+    [stateItemKey("nextActions", "P6_NEXT")]: dayAgo(40),
+  }, null, 2) + "\n", "utf8");
+  const ttl = parse(cli(["verify"]).stdout);
+  ok("分片状态仍报 TTL 过期", (ttl.stale || []).some(line => /项目 demo/.test(line) && /TTL 过期/.test(line)), JSON.stringify(ttl.stale || []).slice(0, 300));
+
+  // 快照带项目 id：按该项目比对，而不是拿第一个项目凑。
+  writeFileSync(join(ROOT, "AGENTS.md"), "# AGENTS\n\n<!-- snapshot-start -->\n- 接力状态（revision 6 · demo）:\n<!-- snapshot-end -->\n", "utf8");
+  ok("快照带项目 id 且一致时不报", !faults(parse(cli(["verify"]).stdout)).has("SNAPSHOT_STALE"), "");
+  writeFileSync(join(ROOT, "AGENTS.md"), "# AGENTS\n\n<!-- snapshot-start -->\n- 接力状态（revision 1 · demo）:\n<!-- snapshot-end -->\n", "utf8");
+  const drift = parse(cli(["verify"]).stdout);
+  ok("快照带项目 id 不一致时报 SNAPSHOT_STALE", faults(drift).has("SNAPSHOT_STALE"), JSON.stringify(drift.relay));
+
+  // 复原快照后再做“无故障”断言。
+  writeFileSync(join(ROOT, "AGENTS.md"), "# AGENTS\n\n<!-- snapshot-start -->\n- 接力状态（revision 6 · demo）:\n<!-- snapshot-end -->\n", "utf8");
 
   // 正常引擎不应有 relay 故障。
   const clean = parse(cli(["verify"]).stdout);

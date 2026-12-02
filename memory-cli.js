@@ -1207,13 +1207,17 @@ function cmdVerify() {
     }
     // 快照一致性（F6 防静默滞后，2026-08-17）：AGENTS.md 快照段 revision ≠ current-state → 显式暴露（收尾漏跑 update-snapshot 的守卫；只读不自动改）
     const agentsRaw = existsSync(join(ROOT, "AGENTS.md")) ? readFileSync(join(ROOT, "AGENTS.md"), "utf8") : "";
-    const snapRev = agentsRaw.match(/<!-- snapshot-start -->[\s\S]*?revision (\d+)/);
-    if (snapRev && existsSync(join(ROOT, "current-state.json"))) {
-      const st = loadCurrentState(ROOT);
+    // 快照一致性（F6 防静默滞后）：快照写的是“哪个项目的第几版”，就按那个项目比。
+    //   2026-12-02（P4）：状态分片后旧逻辑只认 current-state.json，分片实例会整段失明。
+    const snapRev = agentsRaw.match(/<!-- snapshot-start -->[\s\S]*?revision (\d+)(?: · ([a-z0-9-]+))?/);
+    if (snapRev) {
+      const snapProject = snapRev[2] || undefined;
+      const st = loadCurrentState(ROOT, snapProject ? { projectId: snapProject } : {});
+      const label = snapProject ? `项目 ${snapProject} ` : "";
       if (st.invalid) {
-        stale.push(`current-state.json 非法，快照一致性无法判定：${st.invalid.join("; ").slice(0, 160)}`);
+        stale.push(`${label}状态非法，快照一致性无法判定：${st.invalid.join("; ").slice(0, 160)}`);
       } else if (st.revision != null && +snapRev[1] !== st.revision) {
-        stale.push(`AGENTS.md 快照 revision ${snapRev[1]} ≠ 状态 ${st.revision}（收尾漏跑 update-snapshot.js）`);
+        stale.push(`AGENTS.md 快照 revision ${snapRev[1]} ≠ ${label}状态 ${st.revision}（收尾漏跑 update-snapshot.js）`);
       }
     }
     // F7：只检查显式声明的接入端日志；没有路径就不探测宿主目录。
@@ -1556,18 +1560,27 @@ function cmdVerify() {
     //   2026-12-01（P3-02）：原先本地再算一遍键，写入侧改口径即静默零命中（沙箱已实证假绿）。
     //   现在键查不到不再静默跳过，而是显式报「时间戳缺失」，让口径分叉可见。
     try {
-      const tf = join(ROOT, "state-timestamps.json");
-      if (existsSync(tf)) {
-        const map = JSON.parse(readFileSync(tf, "utf8"));
-        const st = loadCurrentState(ROOT);
-        if (st.invalid) {
-          stale.push(`current-state.json 非法，TTL 守卫无法判定：${st.invalid.join("; ").slice(0, 160)}`);
-        } else {
-          for (const hit of staleStateItems(st, map)) stale.push(hit.message);
-          const untracked = untrackedStateItems(st, map);
-          if (untracked.length) {
-            stale.push(`状态项时间戳缺失 ${untracked.length} 条（${untracked.slice(0, 2).map(u => `${u.field}:${u.item.slice(0, 20)}`).join("、")}）——写入侧与守卫侧键口径可能分叉，重跑 current-state.js update`);
-          }
+      // 2026-12-02（P4）：状态分片后逐个项目查，再加旧单文件；否则分片实例的 TTL 守卫会静默失明。
+      const targets = registeredProjectIds(ROOT).map(id => ({
+        label: `项目 ${id} 状态文件`,
+        ts: join(ROOT, "state-timestamps", `${id}.json`),
+        state: loadCurrentState(ROOT, { projectId: id }),
+      }));
+      // 旧单文件的告警文案保持不变（既有守卫与测试依赖 “current-state.json 非法”）。
+      targets.push({ label: "current-state.json", legacy: true, ts: join(ROOT, "state-timestamps.json"), state: loadCurrentState(ROOT) });
+      for (const target of targets) {
+        if (!existsSync(target.ts)) continue;
+        if (target.state.invalid) {
+          stale.push(target.legacy
+            ? `${target.label} 非法，TTL 守卫无法判定：${target.state.invalid.join("; ").slice(0, 160)}`
+            : `${target.label}非法，TTL 守卫无法判定：${target.state.invalid.join("; ").slice(0, 160)}`);
+          continue;
+        }
+        const map = JSON.parse(readFileSync(target.ts, "utf8"));
+        for (const hit of staleStateItems(target.state, map)) stale.push(`${target.label}${hit.message}`);
+        const untracked = untrackedStateItems(target.state, map);
+        if (untracked.length) {
+          stale.push(`${target.label}状态项时间戳缺失 ${untracked.length} 条（${untracked.slice(0, 2).map(u => `${u.field}:${u.item.slice(0, 20)}`).join("、")}）——写入侧与守卫侧键口径可能分叉，重跑 current-state.js update`);
         }
       }
     } catch {}
@@ -1938,9 +1951,14 @@ function cmdVerify() {
     const snapFile = join(ROOT, "AGENTS.md");
     if (existsSync(snapFile)) {
       const snapText = readFileSync(snapFile, "utf8");
-      const marked = snapText.match(/- 接力状态（revision (\d+)）/);
-      if (marked && Number(marked[1]) !== scoped.revision) {
-        issues.push({ code: "SNAPSHOT_STALE", message: `快照 revision ${marked[1]} 与状态 revision ${scoped.revision} 不一致` });
+      const marked = snapText.match(/- 接力状态（revision (\d+)(?: · ([a-z0-9-]+))?）/);
+      if (marked) {
+        // 快照自带项目 id 时按它比，否则退回第一个已登记项目。
+        const snapProject = marked[2] || targetId;
+        const snapState = snapProject ? loadCurrentState(ROOT, { projectId: snapProject }) : scoped;
+        if (Number(marked[1]) !== snapState.revision) {
+          issues.push({ code: "SNAPSHOT_STALE", message: `快照 revision ${marked[1]} 与${snapProject ? `项目 ${snapProject} ` : ""}状态 revision ${snapState.revision} 不一致` });
+        }
       }
     }
     const residentMeta = { sections: "resident", freshness: true, root: ROOT, project: targetId ? { bound: true, project: { id: targetId, name: targetId } } : { bound: false } };
