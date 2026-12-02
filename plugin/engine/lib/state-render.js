@@ -14,6 +14,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { STATE_TTL_DAYS, stateItemKey } from "./state-contract.js";
+import { projectLine } from "./project.js";
 
 export const STATE_SECTIONS = [
   { key: "nextActions", label: "下一步" },
@@ -80,6 +81,8 @@ export function renderStateBlock(state, options = {}) {
   const labelOf = (meta) => rawLabels ? meta.key : meta.label;
 
   const header = [];
+  const projectText = projectLine(options.project);
+  if (projectText) header.push({ section: "project", label: "项目", line: projectText });
   if (state.status) header.push({ section: "status", label: "状态", line: `status: ${safe(state.status)}` });
   if (state.objective) header.push({ section: "objective", label: "目标", line: `objective: ${safe(state.objective)}` });
   if (state.summary) header.push({ section: "summary", label: "摘要", line: `summary: ${safe(state.summary)}` });

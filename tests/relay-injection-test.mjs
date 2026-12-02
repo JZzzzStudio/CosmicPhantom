@@ -46,7 +46,7 @@ try {
   const stateMod = await load("current-state.js");
   const cardMod = await load("identity-card.js");
   let renderMod = null;
-  try { renderMod = await load("lib/state-render.js"); } catch {}
+  try { renderMod = await load("lib/state-render.js", "lib/project.js"); } catch {}
   const render = renderMod?.renderStateBlock || (() => ({ text: "", omitted: [] }));
   ok("P0-0 统一渲染模块可用", Boolean(renderMod && typeof renderMod.renderStateBlock === "function"));
 

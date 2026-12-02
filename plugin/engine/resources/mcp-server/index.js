@@ -35,6 +35,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loadCurrentState, updateCurrentState } from "../../current-state.js";
 import { renderStateBlock } from "../../lib/state-render.js";
+import { projectFromArgs } from "../../lib/project.js";
 let domainStore = null;
 try { domainStore = await import("../../memory-domains.js"); } catch {}
 
@@ -71,6 +72,9 @@ const CLI = join(ENGINE_ROOT, "memory-cli.js");
 const RESUME_CONTEXT = join(ENGINE_ROOT, "resume-context.js");
 const EVENTS = join(ENGINE_ROOT, "events.js");
 const NODE = existsSync(join(ENGINE_ROOT, "tools", "node", "node.exe")) ? join(ENGINE_ROOT, "tools", "node", "node.exe") : process.execPath;
+let PROJECT_BINDING = null, PROJECT_ERROR = null;
+try { PROJECT_BINDING = projectFromArgs(ROOT, process.argv.slice(2)); }
+catch (error) { PROJECT_ERROR = error; }
 const VALID_STATUS = ["🟢当前", "⏳待验证", "🔜计划", "🕰️过去"];   // ⏳=待验证池（2026-08-28）
 
 // 日志降噪（2026-08-28 反查效率升级 E2）：MCP server 进程频繁重启导致重复行膨胀——
@@ -377,6 +381,7 @@ function getRecoveryContext() {
 }
 
 function updateCurrentStateTool(params) {
+  if (PROJECT_ERROR) return text(JSON.stringify({ ok: false, code: PROJECT_ERROR.code || "PROJECT_INVALID", error: String(PROJECT_ERROR.message || PROJECT_ERROR) }), true);
   if (!Number.isInteger(params.expectedRevision) || params.expectedRevision < 0) return text("expectedRevision 必须是非负整数", true);
   if (!params.patch || typeof params.patch !== "object" || Array.isArray(params.patch)) return text("patch 必须是对象", true);
   try {
@@ -517,6 +522,7 @@ function text(t, isError = false) {
 // 每次 MCP 连接（= 每次会话开始）动态生成最新状态摘要，低 Token（~900B）。
 function buildInstructions() {
   const parts = [];
+  if (PROJECT_ERROR) parts.push(`项目身份错误：${PROJECT_ERROR.code || "PROJECT_INVALID"} ${PROJECT_ERROR.message}`);
   try {
     // P3-02（2026-12-01）：走 loadCurrentState，与快照/recall 同一权威读法。
     //   原先直接 JSON.parse 绕过校验，非法状态会被原样注入每次会话的系统提示。
@@ -531,7 +537,7 @@ function buildInstructions() {
     } else {
       parts.push(`【宇宙幻影接力状态 revision ${st.revision}】`);
       // 2026-12-02：改走唯一渲染器，取消“只取 2 条”与“决定塞入常驻”。
-      const block = renderStateBlock(st, { quota: 700, sections: ["nextActions", "blockers", "completed"], freshness: true, root: ROOT });
+      const block = renderStateBlock(st, { quota: 700, sections: ["nextActions", "blockers", "completed"], freshness: true, root: ROOT, project: PROJECT_BINDING || { bound: false } });
       if (block.text) parts.push(block.text);
     }
   } catch (error) {

@@ -20,7 +20,7 @@ function copy(relative) {
 }
 for (const file of [
   "identity-card.js", "inject-config.js", "inject.config.json", "current-state.js", "reply-policy.json", "package.json",
-  "memory-retrieval.js", "lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/state-render.js",
+  "memory-retrieval.js", "lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/state-render.js", "lib/project.js",
 ]) copy(file);
 fs.mkdirSync(path.join(SB, "daily"), { recursive: true });
 fs.mkdirSync(path.join(SB, "memories"), { recursive: true });

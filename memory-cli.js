@@ -50,6 +50,7 @@ import { summarize as failopenSummarize, FAILOPEN_THRESHOLDS } from "./lib/failo
 //   此前 verify/recall 各自 JSON.parse 绕过校验，且 TTL 键公式与写入侧各存一份（口径分叉即静默全绿）。
 import { loadCurrentState } from "./current-state.js";
 import { renderStateBlock } from "./lib/state-render.js";
+import { listProjects, projectFromArgs, registerProject, resolveProject } from "./lib/project.js";
 import { staleStateItems, untrackedStateItems } from "./lib/state-contract.js";
 // CONTEXT 判据叶子是 CJS（消费者跨 CJS/ESM），默认导入再解构，不依赖具名导出探测。
 import contextContract from "./lib/context-contract.cjs";
@@ -750,7 +751,7 @@ function cmdLog(tp, sid) {
 
 function cmdInject(hint, top) {
   const ijArgs = [join(ENGINE_ROOT, "inject.js"), "--hint", hint || "", "--top", String(top || 3), "--root", ROOT];
-  for (const flag of ["--domain", "--scope"]) {
+  for (const flag of ["--domain", "--scope", "--project", "--project-root"]) {
     if (get(flag) !== undefined) ijArgs.push(flag, get(flag));
   }
   if (args.includes("--cross-domain")) ijArgs.push("--cross-domain");
@@ -759,6 +760,36 @@ function cmdInject(hint, top) {
   process.stdout.write(child.stdout || "");
   process.stderr.write(child.stderr || "");
   if (child.error || child.status !== 0) process.exitCode = child.status || 1;
+}
+
+function cmdProject() {
+  const action = args[1] || "list";
+  try {
+    if (action === "list") {
+      const { projects, invalid } = listProjects(ROOT);
+      return out({ ok: true, count: projects.length, projects, ...(invalid.length ? { invalid } : {}) });
+    }
+    if (action === "show") {
+      const id = get("--id") || args[2];
+      if (!id) return out({ ok: false, code: "PROJECT_ID_REQUIRED", error: "用法: project show --id <id>" });
+      return out({ ok: true, project: resolveProject(ROOT, id) });
+    }
+    if (action === "register") {
+      const project = registerProject(ROOT, { id: get("--id") || args[2], name: get("--name"), root: get("--root-path") });
+      return out({ ok: true, project, note: "只登记身份，不创建状态文件；状态按项目分片另行迁移" });
+    }
+    if (action === "use") {
+      const id = get("--id") || args[2];
+      if (!id) return out({ ok: false, code: "PROJECT_ID_REQUIRED", error: "用法: project use --id <id>" });
+      const target = resolveProject(ROOT, id);
+      const declared = String(process.env.CP_PROJECT_ID || "").trim() || null;
+      return out({ ok: true, from: declared, to: target.id, changed: declared !== target.id,
+        note: "use 只说明本次调用用哪个项目；没有全局当前项目指针。要持久生效，请在入口传 --project 或设 CP_PROJECT_ID" });
+    }
+    return out({ ok: false, code: "INVALID_COMMAND", error: "用法: project list|show|register|use" });
+  } catch (error) {
+    return out({ ok: false, code: error.code || "PROJECT_ERROR", error: String(error.message || error), ...(error.available ? { available: error.available } : {}) });
+  }
 }
 
 function cmdCurrent(sub, commandArgs) {
@@ -2671,7 +2702,11 @@ function positionalAfterCommand() {
 
 // ---------- recall：新会话一键召回（2026-08-11）----------
 // 默认只拼接门禁、current-state 和已确认活跃记忆；daily/events/distilled 是受控证据层。
-async function cmdRecall(query, days = 3, bytes = 3000) {  const parts = [];
+async function cmdRecall(query, days = 3, bytes = 3000) {
+  let projectBinding;
+  try { projectBinding = projectFromArgs(ROOT, args); }
+  catch (error) { return out({ ok: false, code: error.code || "PROJECT_INVALID", error: String(error.message || error), ...(error.available ? { available: error.available } : {}) }); }
+  const parts = [];
   // 0. 门禁（回复规则，注入即生效）
   try {
     const p = JSON.parse(readFileSync(join(ROOT, "reply-policy.json"), "utf8"));
@@ -2686,7 +2721,7 @@ async function cmdRecall(query, days = 3, bytes = 3000) {  const parts = [];
     } else {
       parts.push(`## 当前状态（revision ${st.revision}）`);
       // 2026-12-02：改走唯一渲染器，不再自行拼接字段（原先丢 completed/decisions 等且无省略说明）。
-      const block = renderStateBlock(st, { quota: 1200, sections: ["nextActions", "blockers", "completed"], freshness: true, root: ROOT });
+      const block = renderStateBlock(st, { quota: 1200, sections: ["nextActions", "blockers", "completed"], freshness: true, root: ROOT, project: projectBinding });
       if (block.text) parts.push(block.text);
     }
   } catch { parts.push("## 当前状态（读取失败）"); }
@@ -2754,6 +2789,7 @@ switch (cmd) {
   case "log": cmdLog(get("--transcript"), get("--session")); break;
   case "inject": cmdInject(get("--hint"), Number(get("--top") || 3)); break;
   case "current": cmdCurrent(args[1] || "show", args.slice(2)); break;
+  case "project": cmdProject(); break;
   case "resume": cmdResume(args[1] || "check", args.slice(2)); break;
   case "reply-check": cmdReplyCheck(args.slice(1)); break;
   case "arrival-check": cmdArrival(args.slice(1)); break;

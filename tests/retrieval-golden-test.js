@@ -49,7 +49,7 @@ try {
   for (const file of [
     "memory-retrieval.js", "memory-cli.js", "skills-sync.js", "link-graph.js", "inject.js", "identity-card.js", "inject-config.js", "inject.config.json",
     "current-state.js", "reply-policy.json", "resume-context.js",
-    "events.js", "validate.js", "log_turn.js", "package.json", "resources/mcp-server/index.js", "lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/state-render.js", "lib/context-contract.cjs",
+    "events.js", "validate.js", "log_turn.js", "package.json", "resources/mcp-server/index.js", "lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/state-render.js", "lib/project.js", "lib/context-contract.cjs",
   ]) copy(file);
   const { writePublicState, writePublicMemory } = require("./fixtures/public-fixtures.cjs");
   writePublicState(ROOT);

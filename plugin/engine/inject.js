@@ -17,6 +17,7 @@ import { homedir } from "node:os";
 import { renderRecovery, renderRecoveryReport } from "./resume-context.js";
 import { buildIdentityCard } from "./identity-card.js";
 import { loadInjectConfig } from "./inject-config.js";
+import { projectFromArgs } from "./lib/project.js";
 import { retrieveMemories, retrieveMemoriesHybrid, truncateUtf8 } from "./memory-retrieval.js";
 
 // K17/K18 同族补丁：支持 --root（INSTALL §4.1"所有脚本支持 --root"契约一致化）
@@ -99,7 +100,14 @@ function main() {
     process.exitCode = 1;
     return;
   }
-  const identityOptions = { scope: scope || ((get("--domain") || args.includes("--cross-domain")) ? "workspace" : "global") };
+  let projectBinding;
+  try { projectBinding = projectFromArgs(ROOT, args); }
+  catch (error) {
+    process.stdout.write(JSON.stringify({ ok: false, code: error.code || "PROJECT_INVALID", error: String(error.message || error), ...(error.available ? { available: error.available } : {}) }, null, 2) + "\n");
+    process.exitCode = 1;
+    return;
+  }
+  const identityOptions = { scope: scope || ((get("--domain") || args.includes("--cross-domain")) ? "workspace" : "global"), project: projectBinding };
   const config = loadInjectConfig(ROOT);
   const topValue = Number(get("--top"));
   const top = Number.isInteger(topValue) && topValue > 0 ? Math.min(topValue, 50) : config.memoryTop;
@@ -127,7 +135,7 @@ function main() {
       if (result.domain_fallback) process.stderr.write(`⚠️ 三域检索已回退到旧记忆（${result.domain_fallback.reason}）\n`);
       // 2026-12-02（P2）：同一次输出只留一份。门禁归身份卡，状态/来源新鲜度归恢复胶囊。
       const card = buildIdentityCard(ROOT, { ...identityOptions, includeState: false });
-      const recovery = renderRecoveryReport(ROOT, config.recoveryBytes, { includePolicy: false });
+      const recovery = renderRecoveryReport(ROOT, config.recoveryBytes, { includePolicy: false, project: projectBinding });
       // 2026-12-02：省略必须外报。原先丢弃项算完即弃，调用方无从知道少了什么。
       const omitted = [...(card.stateOmitted || []), ...(recovery.omitted || [])];
       if (omitted.length) {
