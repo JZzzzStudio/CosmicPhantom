@@ -195,8 +195,12 @@ export function updateCurrentState(root, patch, options = {}) {
     if (!checked.ok) throw new Error(checked.errors.join("; "));
     syncTimestamps(target.timestamps, patch, next);   // TTL 语义=最后确认（patch 含该字段=主动保留→刷新）
     const file = target.file;
+    // P5-6：状态更新保留旧版，供追溯（append-only 数组，不覆盖历史）。
+    const history = target.kind === "project"
+      ? [...(Array.isArray(container.history) ? container.history : []), ...(current.revision > 0 ? [{ revision: current.revision, at: current.updatedAt, state: current }] : [])]
+      : undefined;
     const payload = target.kind === "project"
-      ? { ...container, schemaVersion: 1, project: container.project, state: next, updatedAt: next.updatedAt }
+      ? { ...container, schemaVersion: 1, project: container.project, state: next, updatedAt: next.updatedAt, history }
       : next;
     const temp = `${file}.tmp-${process.pid}`;
     writeFileSync(temp, JSON.stringify(payload, null, 2) + "\n", "utf8");
@@ -354,6 +358,12 @@ function main() {
   const projectId = get("--project") || process.env.CP_PROJECT_ID || undefined;
   try {
     if (command === "show") output(loadCurrentState(root, { projectId }));
+    else if (command === "history") {
+      const target = targetOf(root, { projectId });
+      let history = [];
+      try { history = JSON.parse(readFileSync(target.file, "utf8")).history || []; } catch { history = []; }
+      output({ project: projectId || null, count: history.length, history: history.map(item => ({ revision: item.revision, at: item.at, objective: item.state?.objective || "" })) });
+    }
     else if (command === "render") process.stdout.write(renderCurrentState(root, Number(get("--bytes") || 3072), { projectId }));
     else if (command === "validate") {
       const file = get("--file");

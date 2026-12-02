@@ -763,6 +763,35 @@ function cmdInject(hint, top) {
   if (child.error || child.status !== 0) process.exitCode = child.status || 1;
 }
 
+function cmdDecisions() {
+  if (!memoryDomains) return out({ ok: false, code: "MEMORY_DOMAINS_MODULE_MISSING", error: "三域记忆模块不可用" });
+  const action = args[1] || "list";
+  try {
+    if (action === "tag") {
+      return out(memoryDomains.tagDecisionKey(ROOT, {
+        memory_id: get("--id") || args[2],
+        key: get("--key"),
+        actor: candidateArg(args, "--actor") || "user",
+        explicit_user_confirmation: args.includes("--user-confirmed"),
+      }));
+    }
+    const result = memoryDomains.listDecisions(ROOT, { state: get("--state") || "all" });
+    // 旧卡没有可靠类别标记：只报告“类别未知”，不按 type/tag/标题推断。
+    const legacyActive = listMemoryEntries(MEM_DIR).filter(entry => (entry.meta?.status || "").includes("当前"));
+    const unknown = legacyActive.filter(entry => !entry.meta?.kind);
+    return out({
+      ...result,
+      legacy_unknown: {
+        count: unknown.length,
+        ids: unknown.slice(0, 20).map(entry => entry.id),
+        note: "旧卡没有显式类别字段，不参与决定判定；不得按 type/tag/标题推断",
+      },
+    });
+  } catch (error) {
+    return out({ ok: false, code: error.code || "DECISION_ERROR", error: String(error.message || error) });
+  }
+}
+
 function cmdProject() {
   const action = args[1] || "list";
   try {
@@ -2361,7 +2390,7 @@ function cmdCompatibility(args = []) {
   }
 }
 
-const DOMAIN_VALUE_FLAGS = new Set(["--root", "--bytes", "--scope", "--source-ref", "--source-kind", "--review-status", "--id", "--domain", "--domains", "--actor", "--reason", "--query", "--content", "--preview-hash", "--verify-query"]);
+const DOMAIN_VALUE_FLAGS = new Set(["--root", "--bytes", "--scope", "--source-ref", "--source-kind", "--review-status", "--id", "--domain", "--domains", "--actor", "--reason", "--query", "--content", "--preview-hash", "--verify-query", "--kind", "--key", "--state"]);
 function domainsPositionals(args) {
   const values = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -2444,7 +2473,7 @@ function cmdDomains(args = []) {
       result = memoryDomains.searchMemories(ROOT, { domain: requestedDomain, cross_domain: crossDomain, query, scope: candidateArg(args, "--scope") });
     } else if (resource === "candidate" && action === "create") {
       const candidateContent = candidateArg(args, "--content") || domainsPositionals(tail)[0];
-      result = memoryDomains.createCandidate(ROOT, { content: candidateContent, scope: candidateArg(args, "--scope"), source_ref: candidateArg(args, "--source-ref"), source_kind: candidateArg(args, "--source-kind"), ...options });
+      result = memoryDomains.createCandidate(ROOT, { content: candidateContent, scope: candidateArg(args, "--scope"), source_ref: candidateArg(args, "--source-ref"), source_kind: candidateArg(args, "--source-kind"), kind: candidateArg(args, "--kind"), ...options });
     } else if (resource === "candidate" && action === "list") {
       const candidates = memoryDomains.listCandidates(ROOT, { review_status: candidateArg(args, "--review-status"), sort: candidateArg(args, "--sort") });
       const groups = {};
@@ -2802,6 +2831,7 @@ switch (cmd) {
   case "inject": cmdInject(get("--hint"), Number(get("--top") || 3)); break;
   case "current": cmdCurrent(args[1] || "show", args.slice(2)); break;
   case "project": cmdProject(); break;
+  case "decisions": cmdDecisions(); break;
   case "resume": cmdResume(args[1] || "check", args.slice(2)); break;
   case "reply-check": cmdReplyCheck(args.slice(1)); break;
   case "arrival-check": cmdArrival(args.slice(1)); break;

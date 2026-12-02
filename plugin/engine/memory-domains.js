@@ -490,6 +490,9 @@ function confirmationPreview(root, candidate) {
     candidate_id: candidate.candidate_id, content: content(candidate.content), primary_domain: candidate.primary_domain,
     domains, scope: scope(candidate.scope), source: candidate.source,
   };
+  // 2026-12-02（P5）：有显式类别才写入预览与实体。没有类别时不加空字段，
+  //   既保持旧预览哈希不变，也让“无类别”保持为真正缺失而不是伪造的 null。
+  if (candidate.kind) preview.kind = candidate.kind;
   // Include audit history so edit-then-revert and defer-then-resume invalidate an old preview.
   return { ok: true, preview, preview_hash: previewHash(root, "confirm", [preview, candidate.audit]) };
 }
@@ -848,4 +851,64 @@ export function inspectProduct(root) {
       memories_by_primary_domain: entities.reduce((result, entity) => { result[entity.primary_domain] = (result[entity.primary_domain] || 0) + 1; return result; }, {}),
     },
   };
+}
+
+/**
+ * 决定查询（P5）：只认显式 kind=decision，不按 type/tag/标题推断。
+ * 每条返回内容、时间、当前状态、依据、来源；同主题键的两条活跃决定并排。
+ */
+export function listDecisions(root, options = {}) {
+  const allows = sourceVisibility(root);
+  const decisions = [];
+  const skipped = { not_decision: 0, hidden: 0 };
+  for (const filePath of entityFiles(root)) {
+    const entity = readJson(filePath);
+    if (entity.kind !== "decision") { skipped.not_decision += 1; continue; }
+    if (!sourcesVisible(allows, entity.scope, entity.source?.source_ref, entity.source?.legacy_source)) { skipped.hidden += 1; continue; }
+    for (const version of entity.versions || []) {
+      if (options.state === "active" && version.state !== "active") continue;
+      decisions.push({
+        memory_id: version.memory_id,
+        entity_id: entity.entity_id,
+        content: version.content,
+        decided_at: version.created_at,
+        state: version.state,
+        basis: entity.source?.source_ref || null,
+        source: {
+          candidate_id: entity.candidate_id || null,
+          legacy_id: entity.source?.legacy_id || null,
+          legacy_source: entity.source?.legacy_source || null,
+        },
+        decision_key: entity.decision_key || null,
+        scope: entity.scope,
+        primary_domain: entity.primary_domain,
+      });
+    }
+  }
+  const byKey = new Map();
+  for (const item of decisions) {
+    if (item.state !== "active" || !item.decision_key) continue;
+    if (!byKey.has(item.decision_key)) byKey.set(item.decision_key, []);
+    byKey.get(item.decision_key).push(item);
+  }
+  const conflicts = [...byKey.entries()].filter(([, items]) => items.length > 1).map(([key, items]) => ({ key, items }));
+  return { ok: true, count: decisions.length, decisions, conflicts, skipped };
+}
+
+/** 给已确认的决定设置主题键（用于冲突并排）；只接受 kind=decision 的实体。 */
+export function tagDecisionKey(root, options = {}) {
+  const actor = authorized(options, "决定主题键标记");
+  const key = String(options.key || "").trim();
+  if (!/^[a-z0-9][a-z0-9._-]{1,63}$/i.test(key)) fail("决定主题键非法（字母数字与 ._-，2-64 位）", "DECISION_KEY_INVALID");
+  return withWriteLock(root, base => {
+    const located = locateEntity(base, options.memory_id);
+    const entity = located.entity;
+    assertEntitySourceVisible(base, entity);
+    if (entity.kind !== "decision") fail("只有明确标记为决定的实体才能设置主题键", "NOT_A_DECISION");
+    if (entity.decision_key === key) return { ok: true, idempotent: true, decision_key: key };
+    const at = now();
+    const updated = { ...entity, decision_key: key, updated_at: at, audit: [...entity.audit, { event: "decision_key_set", at, actor, key }] };
+    atomicWrite(located.path, updated);
+    return { ok: true, idempotent: false, decision_key: key, entity_id: entity.entity_id };
+  });
 }

@@ -40,7 +40,7 @@ function buildSnapshot(projectBinding) {
       //   丢掉 summary、completed、blockers、verification；而快照正是新会话开场必读的那一段。
       const empty = st.revision === 0 && !st.objective && !st.summary;
       parts.push(empty ? "- 状态尚未建立（revision 0）:" : `- 接力状态（revision ${st.revision}）:`);
-      const block = renderStateBlock(st, { quota: 1400, sections: "all", freshness: true, root: ROOT, project: projectBinding });
+      const block = renderStateBlock(st, { quota: 1400, sections: "resident", freshness: true, root: ROOT, project: projectBinding });
       for (const line of block.text.split("\n")) if (line) parts.push(`  ${line}`);
     }
   } catch (e) { parts.push(`- 状态读取失败：${e.message}`); }

@@ -236,7 +236,7 @@ export function renderRecoveryReport(root, maxBytes = DEFAULT_BYTES, options = {
   const stateTail = "\n</current-state>";
   const reserved = Buffer.byteLength(head + tail + stateHead + stateTail) + (policyBlock ? Buffer.byteLength(policyBlock) + 1 : 0);
   const quota = Math.max(0, maxBytes - reserved);
-  const block = renderStateBlock(state, { quota, sections: "all", freshness: true, root, project: options.project });
+  const block = renderStateBlock(state, { quota, sections: "resident", freshness: true, root, project: options.project });
   // 保留 <current-state> 容器：下游解析与测试靠它定位状态块，去掉它等于静默改契约。
   const stateText = block.text ? `${stateHead}${block.text}${stateTail}` : "";
   let policyText = policyBlock;
