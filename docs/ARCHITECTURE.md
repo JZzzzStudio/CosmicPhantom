@@ -47,8 +47,26 @@ current-state.json ← 接力状态（revision 防覆盖）
 5. **证据分级**：`epistemic=inference|self_eval|summary` 不得与 `🟢当前 + 偏好` 同时出现（`validate.js` + F34 双保险）。
 6. **检索分 ≠ 准入**：`score` 只用于排序；能否进上下文由准入闸（内容字下限 + 罕见字 + 非通用二字词）决定。
 7. **评测隔离**：题集 sha256 冻结；基线只追加到 `eval/baseline-history.jsonl`，不覆盖。
+8. **项目身份只认显式输入**：项目 id 只来自 `--project` 或 `CP_PROJECT_ID`，必须已在 `projects/<id>.json` 登记；两个来源冲突、根目录不一致、id 未登记都直接拒绝。不得从当前目录、仓库地址、关键词或最近使用记录推断；未提供就是“未绑定”，只允许通用偏好。
+9. **状态按项目分片**：一个项目一份状态，写在 `projects/<id>.json` 的 `state`；时间戳按项目写在 `state-timestamps/<id>.json`。一旦实例登记了任何项目，就不再接受无主写入（`PROJECT_REQUIRED`）。旧 `current-state.json` 只作为迁移来源，迁移后移除，避免双真源。
+10. **注入只说一份、说真话**：同一次输出里门禁与状态各出现一次；列表按条装、装不下整条丢并报出省略条数与展开命令；超期项标天数，缺时间戳的项标“无时间戳”；历史决定默认不进常驻注入，按需查询。
 
 ---
+
+## 2.5 接力状态与项目身份
+
+```text
+调用方显式传 --project / CP_PROJECT_ID
+  → 项目登记 projects/<id>.json（id、名称、根目录）
+  → 状态 projects/<id>.json#state（目标、摘要、已完成、待办、阻塞、验证）
+  → 时间戳 state-timestamps/<id>.json（TTL：待办 30 天、阻塞 14 天）
+  → 注入：身份卡（门禁/画像/义务/活跃记忆）＋恢复胶囊（状态/来源新鲜度）
+  → 查询：current-state show/render/history、decisions list/tag
+```
+
+- 命令：`project list|show|register|migrate|rollback|use`；`verify:relay` 一次跑完五项验收。
+- 迁移：先备份，再写项目文件，最后移除旧单文件；回退恢复旧文件并清掉项目状态（保留登记）。
+- 守卫：`SNAPSHOT_STALE`、`OMISSION_UNREPORTED`、`DECISION_IN_RESIDENT`、`LEGACY_STATE_PRESENT`。
 
 ## 3. 关键模块
 
