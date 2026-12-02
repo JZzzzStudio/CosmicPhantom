@@ -46,7 +46,7 @@ try {
   const stateMod = await load("current-state.js");
   const cardMod = await load("identity-card.js");
   let renderMod = null;
-  try { renderMod = await load("lib/state-render.js", "lib/project.js"); } catch {}
+  try { renderMod = await load("lib/state-render.js"); } catch {}
   const render = renderMod?.renderStateBlock || (() => ({ text: "", omitted: [] }));
   ok("P0-0 统一渲染模块可用", Boolean(renderMod && typeof renderMod.renderStateBlock === "function"));
 
@@ -59,6 +59,15 @@ try {
     ok("写入后待办保持 6 条", next.nextActions.length === 6, next.nextActions.length);
     ok("写入后阻塞保持 4 条", next.blockers.length === 4, next.blockers.length);
     ok("revision 递增", next.revision === 8, next.revision);
+  });
+
+  // 内部 present 标记不能落盘（审查 A-1）：第二次更新后仍然不出现。
+  check("P0-1b 内部 present 字段不落盘", () => {
+    stateMod.updateCurrentState(ROOT, { completed: ["COMPLETED_1", "COMPLETED_2"] }, { actor: "relay-test", source: "p0-1b" });
+    const saved = JSON.parse(readFileSync(join(ROOT, "current-state.json"), "utf8"));
+    ok("状态文件不含 present", !("present" in saved), JSON.stringify(Object.keys(saved)));
+    const shown = JSON.parse(spawnSync(process.execPath, ["--experimental-sqlite", join(REPO, "current-state.js"), "show", "--root", ROOT], { encoding: "utf8" }).stdout);
+    ok("show 输出不含 present", !("present" in shown));
   });
 
   // P0-2：预算充足时不再按 4/3/2 切片。

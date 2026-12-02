@@ -40,7 +40,7 @@ try {
 
   const stateMod = await load("current-state.js");
   const cardMod = await load("identity-card.js");
-  const renderMod = await load("lib/state-render.js", "lib/project.js");
+  const renderMod = await load("lib/state-render.js");
   const current = stateMod.loadCurrentState(ROOT);
 
   check("P1-1 超期待办标出天数", () => {

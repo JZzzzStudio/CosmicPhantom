@@ -14,7 +14,6 @@ import { truncateUtf8 } from "./lib/text-budget.js";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loadCurrentState } from "./current-state.js";
-import { projectFromArgs } from "./lib/project.js";
 import { renderStateBlock } from "./lib/state-render.js";
 
 const POLICY_FILE = "reply-policy.json";
@@ -227,8 +226,7 @@ function renderPolicy(policy) {
 export function renderRecoveryReport(root, maxBytes = DEFAULT_BYTES, options = {}) {
   const policy = loadPolicy(root);
   const manifest = inspectManifest(root);
-  const projectId = options.project?.bound ? options.project.project.id : undefined;
-  const state = loadCurrentState(root, { projectId });
+  const state = loadCurrentState(root);
   const includePolicy = options.includePolicy !== false;
   const policyBlock = includePolicy ? (policy.error ? `【回复门禁不可用】${xml(policy.error)}` : renderPolicy(policy)) : "";
   const head = `<context-recovery source="cosmic-phantom" policy-revision="${xml(policy.revision || "?")}" state-revision="${xml(state.revision)}" source-status="${xml(manifest.status)}">\n`;
@@ -237,7 +235,7 @@ export function renderRecoveryReport(root, maxBytes = DEFAULT_BYTES, options = {
   const stateTail = "\n</current-state>";
   const reserved = Buffer.byteLength(head + tail + stateHead + stateTail) + (policyBlock ? Buffer.byteLength(policyBlock) + 1 : 0);
   const quota = Math.max(0, maxBytes - reserved);
-  const block = renderStateBlock(state, { quota, sections: "resident", freshness: true, root, project: options.project });
+  const block = renderStateBlock(state, { quota, sections: "resident", freshness: true, root });
   // 保留 <current-state> 容器：下游解析与测试靠它定位状态块，去掉它等于静默改契约。
   const stateText = block.text ? `${stateHead}${block.text}${stateTail}` : "";
   let policyText = policyBlock;
@@ -260,11 +258,8 @@ function main() {
   const root = rootFromArgs();
   const get = key => { const i = args.indexOf(key); return i >= 0 ? args[i + 1] : undefined; };
   try {
-    // 2026-12-02（P4）：胶囊也要能按项目读取，否则分片实例的恢复会读到空状态。
-    const projectBinding = projectFromArgs(root, args);
-    const projectId = projectBinding.bound ? projectBinding.project.id : undefined;
-    if (command === "render" || command === "bootstrap") process.stdout.write(renderRecoveryReport(root, Number(get("--bytes") || configRecoveryBytes(root)), { project: projectBinding }).text);
-    else if (command === "show") output({ policy: loadPolicy(root), state: loadCurrentState(root, { projectId }), manifest: inspectManifest(root) });
+    if (command === "render" || command === "bootstrap") process.stdout.write(renderRecoveryReport(root, Number(get("--bytes") || configRecoveryBytes(root)), { }).text);
+    else if (command === "show") output({ policy: loadPolicy(root), state: loadCurrentState(root), manifest: inspectManifest(root) });
     else if (command === "fingerprint") { const fp = fingerprints(root); output(fp); process.exitCode = fp.ok ? 0 : 1; }
     else if (command === "check") {
       const policy = loadPolicy(root);

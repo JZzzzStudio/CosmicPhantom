@@ -76,19 +76,6 @@ try {
   ok("快照脚本成功", snap.status === 0, snap.stderr);
   ok("快照不含决定段", !/决定:/.test(readFileSync(join(ROOT, "AGENTS.md"), "utf8")), readFileSync(join(ROOT, "AGENTS.md"), "utf8").slice(0, 300));
 
-  // P5-6：状态更新保留旧版。
-  const stateCli = (argv, input) => spawnSync(process.execPath, ["--experimental-sqlite", join(REPO, "current-state.js"), ...argv, "--root", ROOT], { encoding: "utf8", timeout: 60000, input });
-  cli(["project", "register", "--id", "demo", "--name", "演示", "--root-path", join(SB, "demo")]);
-  cli(["project", "migrate", "--id", "demo"]);
-  const u1 = parse(stateCli(["update", "--project", "demo", "--expected-revision", "1", "--actor", "p5"], JSON.stringify({ summary: "第一次更新" })).stdout);
-  ok("项目状态第一次更新", u1.updated === true, JSON.stringify(u1).slice(0, 200));
-  const u2 = parse(stateCli(["update", "--project", "demo", "--expected-revision", "2", "--actor", "p5"], JSON.stringify({ summary: "第二次更新" })).stdout);
-  ok("项目状态第二次更新", u2.updated === true, JSON.stringify(u2).slice(0, 200));
-  const history = parse(stateCli(["history", "--project", "demo"]).stdout);
-  ok("历史保留两次旧版", history.count === 2 && history.history.map(x => x.revision).join(",") === "1,2", JSON.stringify(history));
-  const projectFile = join(ROOT, "projects", "demo.json");
-  const projectRaw = existsSync(projectFile) ? parse(readFileSync(projectFile, "utf8")) : {};
-  ok("旧版内容可追溯", projectRaw.history?.[0]?.state?.summary === "" && projectRaw.history?.[1]?.state?.summary === "第一次更新", JSON.stringify(projectRaw.history?.map(x => x.state?.summary)));
 } finally {
   rmSync(SB, { recursive: true, force: true });
 }

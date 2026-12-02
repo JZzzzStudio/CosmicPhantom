@@ -18,7 +18,7 @@ for (const file of [
 ]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 writePublicState(ROOT);
 writePublicMemory(ROOT);
-for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/state-render.js", "lib/project.js", "lib/context-contract.cjs"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
+for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/state-render.js", "lib/context-contract.cjs"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 
 const PENDING = "SURFACE_PENDING_candidate_must_not_appear";
 const RAW = "SURFACE_RAW_daily_must_not_appear";

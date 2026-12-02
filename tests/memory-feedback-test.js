@@ -16,7 +16,7 @@ const engineFiles = [
   "current-state.js", "reply-policy.json", "resume-context.js",
 ];
 for (const file of engineFiles) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
-for (const lib of ["failopen.js", "source-visibility.js", "memory-feedback.js", "state-contract.js", "state-render.js", "project.js", "context-contract.cjs", "text-budget.js"]) {
+for (const lib of ["failopen.js", "source-visibility.js", "memory-feedback.js", "state-contract.js", "state-render.js", "context-contract.cjs", "text-budget.js"]) {
   if (fs.existsSync(path.join(REAL, "lib", lib))) fs.copyFileSync(path.join(REAL, "lib", lib), path.join(ROOT, "lib", lib));
 }
 fs.writeFileSync(path.join(ROOT, "current-state.json"), JSON.stringify({
@@ -124,7 +124,7 @@ check("inject task path unaffected", injectRun.status === 0, injectRun.stderr);
 const ENGINE = path.join(SB, "engine");
 fs.mkdirSync(path.join(ENGINE, "lib"), { recursive: true });
 for (const file of engineFiles) fs.copyFileSync(path.join(REAL, file), path.join(ENGINE, file));
-for (const lib of ["failopen.js", "source-visibility.js", "memory-feedback.js", "state-contract.js", "state-render.js", "project.js", "context-contract.cjs", "text-budget.js"]) {
+for (const lib of ["failopen.js", "source-visibility.js", "memory-feedback.js", "state-contract.js", "state-render.js", "context-contract.cjs", "text-budget.js"]) {
   if (fs.existsSync(path.join(REAL, "lib", lib))) fs.copyFileSync(path.join(REAL, "lib", lib), path.join(ENGINE, "lib", lib));
 }
 function engineRun(args) {

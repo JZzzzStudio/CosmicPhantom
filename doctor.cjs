@@ -8,7 +8,7 @@ const { existsSync, readdirSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const DATA_ITEMS = ['memories', 'daily', 'distilled', 'pro', '.context', 'work', 'views', 'projects', 'state-timestamps',
+const DATA_ITEMS = ['memories', 'daily', 'distilled', 'pro', '.context', 'work', 'views',
   'AGENTS.md', 'MEMORY.md', 'current-state.json', 'state-timestamps.json', 'resume-manifest.json',
   'hosts.json', 'change-log.jsonl', 'change-baseline.json', 'coverage-history.json',
   'event-index.json', 'links.json', '.hostb-cursor.json', 'processed.json'];

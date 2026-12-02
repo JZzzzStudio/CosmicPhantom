@@ -16,7 +16,6 @@ import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { loadCurrentState } from "./current-state.js";
 import { renderStateBlock } from "./lib/state-render.js";
-import { projectFromArgs } from "./lib/project.js";
 
 const ROOT = process.argv.includes("--root") ? process.argv[process.argv.indexOf("--root") + 1] : join(homedir(), ".cosmic-phantom");
 const AGENTS_FILE = join(ROOT, "AGENTS.md");
@@ -24,25 +23,23 @@ const NODE = existsSync(join(ROOT, "tools", "node", "node.exe")) ? join(ROOT, "t
 const START = "<!-- snapshot-start -->";
 const END = "<!-- snapshot-end -->";
 
-function buildSnapshot(projectBinding) {
+function buildSnapshot() {
   const parts = [];
   // 2026-12-01（P3-02）：改走 loadCurrentState —— 唯一权威读法，带校验与 invalid 判定。
   //   原先直接 JSON.parse 绕过校验：沙箱实证一份非法状态（objective 5000 字，远超 250B 纪律）
   //   被原样写成 5056B 快照注入宿主层，而 loadCurrentState 早已判定它 invalid。
   //   快照是每个会话的固定注入成本，非法内容必须显式拒注入，不能静默放行。
   try {
-    const projectId = projectBinding?.bound ? projectBinding.project.id : undefined;
-    const st = loadCurrentState(ROOT, { projectId });
+    const st = loadCurrentState(ROOT);
     if (st.invalid) {
       parts.push(`- 状态非法，已拒绝注入：${st.invalid.join("; ").slice(0, 200)}（修 current-state.json 后重跑收尾）`);
     } else {
       // 2026-12-02：快照改走唯一渲染器。原实现只写 revision/目标/下一步≤2/决策≤2，
       //   丢掉 summary、completed、blockers、verification；而快照正是新会话开场必读的那一段。
       const empty = st.revision === 0 && !st.objective && !st.summary;
-      // 快照必须写清是哪个项目的第几版，否则多项目时无法判定它属于谁（2026-12-02 P4）。
-      const label = projectBinding?.bound ? ` · ${projectBinding.project.id}` : "";
-      parts.push(empty ? `- 状态尚未建立（revision 0${label}）:` : `- 接力状态（revision ${st.revision}${label}）:`);
-      const block = renderStateBlock(st, { quota: 1400, sections: "resident", freshness: true, root: ROOT, project: projectBinding });
+
+      parts.push(empty ? "- 状态尚未建立（revision 0）:" : `- 接力状态（revision ${st.revision}）:`);
+      const block = renderStateBlock(st, { quota: 1400, sections: "resident", freshness: true, root: ROOT });
       for (const line of block.text.split("\n")) if (line) parts.push(`  ${line}`);
     }
   } catch (e) { parts.push(`- 状态读取失败：${e.message}`); }
@@ -95,11 +92,7 @@ function syncOne(file, block) {
 }
 
 function main() {
-  let projectBinding = null, projectError = null;
-  try { projectBinding = projectFromArgs(ROOT); } catch (error) { projectError = error; }
-  const snap = buildSnapshot(projectBinding);
-  if (projectError) snap += `
-- 项目身份错误：${projectError.code || "PROJECT_INVALID"} ${projectError.message}`;
+  const snap = buildSnapshot();
   const block = `${START}\n${snap}\n${END}`;
   const results = TARGETS.map((t) => ({ host: t.host, ...syncOne(t.file, block) }));
   process.stdout.write(JSON.stringify({ ok: true, snapshotBytes: Buffer.byteLength(block), targets: results, at: new Date().toISOString() }) + "\n");

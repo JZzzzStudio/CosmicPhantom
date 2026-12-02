@@ -50,8 +50,6 @@ import { summarize as failopenSummarize, FAILOPEN_THRESHOLDS } from "./lib/failo
 //   此前 verify/recall 各自 JSON.parse 绕过校验，且 TTL 键公式与写入侧各存一份（口径分叉即静默全绿）。
 import { loadCurrentState } from "./current-state.js";
 import { renderStateBlock } from "./lib/state-render.js";
-import { listProjects, projectFromArgs, registerProject, registeredProjectIds, resolveProject } from "./lib/project.js";
-import { migrateStateToProject, rollbackStateMigration } from "./current-state.js";
 import { staleStateItems, untrackedStateItems } from "./lib/state-contract.js";
 // CONTEXT 判据叶子是 CJS（消费者跨 CJS/ESM），默认导入再解构，不依赖具名导出探测。
 import contextContract from "./lib/context-contract.cjs";
@@ -752,7 +750,7 @@ function cmdLog(tp, sid) {
 
 function cmdInject(hint, top) {
   const ijArgs = [join(ENGINE_ROOT, "inject.js"), "--hint", hint || "", "--top", String(top || 3), "--root", ROOT];
-  for (const flag of ["--domain", "--scope", "--project", "--project-root"]) {
+  for (const flag of ["--domain", "--scope"]) {
     if (get(flag) !== undefined) ijArgs.push(flag, get(flag));
   }
   if (args.includes("--cross-domain")) ijArgs.push("--cross-domain");
@@ -792,49 +790,8 @@ function cmdDecisions() {
   }
 }
 
-function cmdProject() {
-  const action = args[1] || "list";
-  try {
-    if (action === "list") {
-      const { projects, invalid } = listProjects(ROOT);
-      return out({ ok: true, count: projects.length, projects, ...(invalid.length ? { invalid } : {}) });
-    }
-    if (action === "show") {
-      const id = get("--id") || args[2];
-      if (!id) return out({ ok: false, code: "PROJECT_ID_REQUIRED", error: "用法: project show --id <id>" });
-      return out({ ok: true, project: resolveProject(ROOT, id) });
-    }
-    if (action === "register") {
-      const project = registerProject(ROOT, { id: get("--id") || args[2], name: get("--name"), root: get("--root-path") });
-      return out({ ok: true, project, note: "只登记身份，不创建状态文件；状态按项目分片另行迁移" });
-    }
-    if (action === "migrate") {
-      const id = get("--id") || args[2];
-      if (!id) return out({ ok: false, code: "PROJECT_ID_REQUIRED", error: "用法: project migrate --id <id>" });
-      return out(migrateStateToProject(ROOT, id));
-    }
-    if (action === "rollback") {
-      const id = get("--id") || args[2];
-      if (!id) return out({ ok: false, code: "PROJECT_ID_REQUIRED", error: "用法: project rollback --id <id>" });
-      return out(rollbackStateMigration(ROOT, id));
-    }
-    if (action === "use") {
-      const id = get("--id") || args[2];
-      if (!id) return out({ ok: false, code: "PROJECT_ID_REQUIRED", error: "用法: project use --id <id>" });
-      const target = resolveProject(ROOT, id);
-      const declared = String(process.env.CP_PROJECT_ID || "").trim() || null;
-      return out({ ok: true, from: declared, to: target.id, changed: declared !== target.id,
-        note: "use 只说明本次调用用哪个项目；没有全局当前项目指针。要持久生效，请在入口传 --project 或设 CP_PROJECT_ID" });
-    }
-    return out({ ok: false, code: "INVALID_COMMAND", error: "用法: project list|show|register|use" });
-  } catch (error) {
-    return out({ ok: false, code: error.code || "PROJECT_ERROR", error: String(error.message || error), ...(error.available ? { available: error.available } : {}) });
-  }
-}
-
 function cmdCurrent(sub, commandArgs) {
   const currentArgs = [join(ENGINE_ROOT, "current-state.js"), sub || "show", ...commandArgs];
-  if (get("--project") !== undefined) currentArgs.push("--project", get("--project"));
   if (ROOT !== join(homedir(), ".cosmic-phantom")) currentArgs.push("--root", ROOT);
   const child = spawnSync(NODE_BIN, currentArgs, { encoding: "utf8", timeout: 30000, input: sub === "update" && !commandArgs.includes("--file") ? readFileSync(0, "utf8") : undefined });
   process.stdout.write(child.stdout || "");
@@ -1207,17 +1164,13 @@ function cmdVerify() {
     }
     // 快照一致性（F6 防静默滞后，2026-08-17）：AGENTS.md 快照段 revision ≠ current-state → 显式暴露（收尾漏跑 update-snapshot 的守卫；只读不自动改）
     const agentsRaw = existsSync(join(ROOT, "AGENTS.md")) ? readFileSync(join(ROOT, "AGENTS.md"), "utf8") : "";
-    // 快照一致性（F6 防静默滞后）：快照写的是“哪个项目的第几版”，就按那个项目比。
-    //   2026-12-02（P4）：状态分片后旧逻辑只认 current-state.json，分片实例会整段失明。
-    const snapRev = agentsRaw.match(/<!-- snapshot-start -->[\s\S]*?revision (\d+)(?: · ([a-z0-9-]+))?/);
+    const snapRev = agentsRaw.match(/<!-- snapshot-start -->[\s\S]*?revision (\d+)/);
     if (snapRev) {
-      const snapProject = snapRev[2] || undefined;
-      const st = loadCurrentState(ROOT, snapProject ? { projectId: snapProject } : {});
-      const label = snapProject ? `项目 ${snapProject} ` : "";
+      const st = loadCurrentState(ROOT);
       if (st.invalid) {
-        stale.push(`${label}状态非法，快照一致性无法判定：${st.invalid.join("; ").slice(0, 160)}`);
+        stale.push(`状态非法，快照一致性无法判定：${st.invalid.join("; ").slice(0, 160)}`);
       } else if (st.revision != null && +snapRev[1] !== st.revision) {
-        stale.push(`AGENTS.md 快照 revision ${snapRev[1]} ≠ ${label}状态 ${st.revision}（收尾漏跑 update-snapshot.js）`);
+        stale.push(`AGENTS.md 快照 revision ${snapRev[1]} ≠ 状态 ${st.revision}（收尾漏跑 update-snapshot.js）`);
       }
     }
     // F7：只检查显式声明的接入端日志；没有路径就不探测宿主目录。
@@ -1562,14 +1515,7 @@ function cmdVerify() {
     //   2026-12-01（P3-02）：原先本地再算一遍键，写入侧改口径即静默零命中（沙箱已实证假绿）。
     //   现在键查不到不再静默跳过，而是显式报「时间戳缺失」，让口径分叉可见。
     try {
-      // 2026-12-02（P4）：状态分片后逐个项目查，再加旧单文件；否则分片实例的 TTL 守卫会静默失明。
-      const targets = registeredProjectIds(ROOT).map(id => ({
-        label: `项目 ${id} 状态文件`,
-        ts: join(ROOT, "state-timestamps", `${id}.json`),
-        state: loadCurrentState(ROOT, { projectId: id }),
-      }));
-      // 旧单文件的告警文案保持不变（既有守卫与测试依赖 “current-state.json 非法”）。
-      targets.push({ label: "current-state.json", legacy: true, ts: join(ROOT, "state-timestamps.json"), state: loadCurrentState(ROOT) });
+      const targets = [{ label: "current-state.json", legacy: true, ts: join(ROOT, "state-timestamps.json"), state: loadCurrentState(ROOT) }];
       for (const target of targets) {
         if (!existsSync(target.ts)) continue;
         if (target.state.invalid) {
@@ -1946,11 +1892,9 @@ function cmdVerify() {
   //   快照一致性由 F6 负责，这里不再重复判定（2026-12-02 清理：同一故障曾报两条）。
   let relayInfo = null;
   try {
-    const projectIds = registeredProjectIds(ROOT);
-    const targetId = projectIds[0];
-    const scoped = loadCurrentState(ROOT, targetId ? { projectId: targetId } : {});
+    const scoped = loadCurrentState(ROOT);
     const issues = [];
-    const residentMeta = { sections: "resident", freshness: true, root: ROOT, project: targetId ? { bound: true, project: { id: targetId, name: targetId } } : { bound: false } };
+    const residentMeta = { sections: "resident", freshness: true, root: ROOT };
     const residentTight = renderStateBlock(scoped, { ...residentMeta, quota: 120 });
     if (residentTight.omitted.length && !/[省略]/.test(residentTight.text)) {
       issues.push({ code: "OMISSION_UNREPORTED", message: "预算不足时没有输出省略说明" });
@@ -1960,10 +1904,7 @@ function cmdVerify() {
     if (/^决定:/m.test(residentFull.text)) {
       issues.push({ code: "DECISION_IN_RESIDENT", message: "常驻注入里仍出现决定段" });
     }
-    if (projectIds.length && existsSync(join(ROOT, "current-state.json"))) {
-      issues.push({ code: "LEGACY_STATE_PRESENT", message: "已登记项目但仍保留 old 单文件状态，存在双真源风险" });
-    }
-    relayInfo = { projects: projectIds.length, target: targetId || null, issues };
+    relayInfo = { issues };
     for (const issue of issues) stale.push(`[${issue.code}] ${issue.message}`);
   } catch (error) {
     relayInfo = { error: String(error.message || error).slice(0, 120) };
@@ -2785,9 +2726,6 @@ function positionalAfterCommand() {
 // ---------- recall：新会话一键召回（2026-08-11）----------
 // 默认只拼接门禁、current-state 和已确认活跃记忆；daily/events/distilled 是受控证据层。
 async function cmdRecall(query, days = 3, bytes = 3000) {
-  let projectBinding;
-  try { projectBinding = projectFromArgs(ROOT, args); }
-  catch (error) { return out({ ok: false, code: error.code || "PROJECT_INVALID", error: String(error.message || error), ...(error.available ? { available: error.available } : {}) }); }
   const parts = [];
   // 0. 门禁（回复规则，注入即生效）
   try {
@@ -2797,13 +2735,13 @@ async function cmdRecall(query, days = 3, bytes = 3000) {
     if (Array.isArray(p.forbidden) && p.forbidden.length) parts.push(`禁用词: ${p.forbidden.join(" / ")}`);
   } catch { parts.push("门禁（读取失败）"); }
   try {
-    const st = loadCurrentState(ROOT, { projectId: projectBinding?.bound ? projectBinding.project.id : undefined });
+    const st = loadCurrentState(ROOT);
     if (st.invalid) {
       parts.push(`## 当前状态（非法，已拒绝注入）：${st.invalid.join("; ").slice(0, 160)}`);
     } else {
       parts.push(`## 当前状态（revision ${st.revision}）`);
       // 2026-12-02：改走唯一渲染器，不再自行拼接字段（原先丢 completed/decisions 等且无省略说明）。
-      const block = renderStateBlock(st, { quota: 1200, sections: ["nextActions", "blockers", "completed"], freshness: true, root: ROOT, project: projectBinding });
+      const block = renderStateBlock(st, { quota: 1200, sections: ["nextActions", "blockers", "completed"], freshness: true, root: ROOT });
       if (block.text) parts.push(block.text);
     }
   } catch { parts.push("## 当前状态（读取失败）"); }
@@ -2871,7 +2809,6 @@ switch (cmd) {
   case "log": cmdLog(get("--transcript"), get("--session")); break;
   case "inject": cmdInject(get("--hint"), Number(get("--top") || 3)); break;
   case "current": cmdCurrent(args[1] || "show", args.slice(2)); break;
-  case "project": cmdProject(); break;
   case "decisions": cmdDecisions(); break;
   case "resume": cmdResume(args[1] || "check", args.slice(2)); break;
   case "reply-check": cmdReplyCheck(args.slice(1)); break;

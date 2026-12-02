@@ -26,7 +26,6 @@ fs.mkdirSync(path.join(SB, "lib"), { recursive: true });
 copy("lib/text-budget.js");
 copy("lib/state-contract.js");
 copy("lib/state-render.js");
-copy("lib/project.js");
 writePublicState(SB);
 writePublicMemory(SB);
 writePublicContext(SB);

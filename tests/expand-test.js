@@ -35,7 +35,7 @@ function jparse(r) {
 
 (async () => {
   // ---- 沙箱搭建 ----
-  for (const f of ["events.js", "memory-cli.js", "memory-retrieval.js", "link-graph.js", "skills-sync.js", "session-adapter.js", "decision-cards.js", "validate.js", "embed.js", "embed-tokenizer.js", "current-state.js", "lib/state-contract.js", "lib/state-render.js", "lib/project.js", "lib/context-contract.cjs"]) copy(f);
+  for (const f of ["events.js", "memory-cli.js", "memory-retrieval.js", "link-graph.js", "skills-sync.js", "session-adapter.js", "decision-cards.js", "validate.js", "embed.js", "embed-tokenizer.js", "current-state.js", "lib/state-contract.js", "lib/state-render.js", "lib/context-contract.cjs"]) copy(f);
   copy("lib/failopen.js");
   copy("lib/text-budget.js");
   copy("lib/source-visibility.js");
