@@ -24,7 +24,8 @@ export const STATE_SECTIONS = [
   { key: "verification", label: "验证" },
   { key: "workingFiles", label: "工作文件" },
 ];
-const DEFAULT_SECTIONS = ["nextActions", "blockers", "completed", "decisions"];
+// 默认即“常驻集合”：不含 decisions。要全量必须显式 sections:"all"。
+const DEFAULT_SECTIONS = ["nextActions", "blockers", "completed", "verification", "workingFiles"];
 
 const escapeXml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const byteLen = (value) => Buffer.byteLength(value, "utf8");

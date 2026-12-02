@@ -49,6 +49,12 @@ export function emptyState() {
   };
 }
 
+// present 只用于区分“文件不存在”和“空状态”，不进入持久化数据：
+//   设成不可枚举，展开(...state)与 JSON.stringify 都不会带它（2026-12-02 审查修复）。
+function withPresence(state, present) {
+  try { Object.defineProperty(state, "present", { value: present, enumerable: false, configurable: true }); } catch {}
+  return state;
+}
 function statePath(root) { return join(root, STATE_FILE); }
 function lockPath(root) { return join(root, ".current-state.lock"); }
 // 2026-12-02（P4）：状态按项目分片。一个项目一个文件，与登记信息同文件（project + state）。
@@ -116,14 +122,14 @@ export function validateState(value) {
 
 export function loadCurrentState(root, options = {}) {
   const target = targetOf(root, options);
-  if (!existsSync(target.file)) return { ...emptyState(), present: false };
+  if (!existsSync(target.file)) return withPresence(emptyState(), false);
   try {
     const parsed = JSON.parse(readFileSync(target.file, "utf8").replace(/^\uFEFF/, ""));
     const state = target.kind === "project" ? parsed?.state : parsed;
     // 已登记但尚未写入状态 = 空状态（revision 0），不是损坏。
     if (!state) return emptyState();
     const checked = validateState(state);
-    return checked.ok ? { ...state, present: true } : { ...emptyState(), invalid: checked.errors };
+    return checked.ok ? withPresence(state, true) : { ...emptyState(), invalid: checked.errors };
   } catch (error) {
     return { ...emptyState(), invalid: [String(error.message || error)] };
   }
@@ -356,7 +362,13 @@ function main() {
   const { command, get } = parseArgs(argv);
   const root = get("--root") || join(homedir(), ".cosmic-phantom");
   const projectId = get("--project") || process.env.CP_PROJECT_ID || undefined;
-  const projectBinding = projectFromArgs(root, argv);
+  let projectBinding;
+  try { projectBinding = projectFromArgs(root, argv); }
+  catch (error) {
+    output({ error: String(error.message || error), code: error.code || "PROJECT_INVALID", ...(error.available ? { available: error.available } : {}) });
+    process.exitCode = 1;
+    return;
+  }
   try {
     if (command === "show") output(loadCurrentState(root, { projectId }));
     else if (command === "history") {

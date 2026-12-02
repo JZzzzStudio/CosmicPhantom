@@ -52,6 +52,9 @@ try {
     [stateItemKey("nextActions", "RELAY_TASK_1")]: old,
   }, null, 2) + "\n", "utf8");
 
+  writeFileSync(join(ROOT, "memories", "20260101-0001.md"),
+    "---\nid: 20260101-0001\ncreated: 2026-01-01T00:00:00+08:00\nsource: manual:legacy\nstatus: 🟢当前\ntype: 事件\ntags: [决策]\nscope: workspace\n---\n旧卡正文：看起来像决定但没有类别字段\n", "utf8");
+
   cli(["project", "register", "--id", "alpha", "--name", "甲项目", "--root-path", join(SB, "alpha")]);
   cli(["project", "register", "--id", "beta", "--name", "乙项目", "--root-path", join(SB, "beta")]);
   cli(["project", "migrate", "--id", "alpha"]);
@@ -77,9 +80,9 @@ try {
   check("R2.3", "alpha 看不到 beta 的待办", !/BETA_TASK/.test(r1text), r1text.slice(0, 200));
 
   // R3：恢复胶囊与状态一致。
-  const r3 = run("current-state.js", ["render", "--root", ROOT, "--project", "alpha", "--bytes", "4000"]);
+  const r3 = run("resume-context.js", ["render", "--root", ROOT, "--project", "alpha", "--bytes", "4000"]);
   const r3text = r3.stdout || "";
-  check("R3.1", "恢复胶囊带同一项目", /甲项目 \(alpha\)/.test(r3text), r3text.slice(0, 200));
+  check("R3.1", "恢复胶囊带同一项目", /<context-recovery/.test(r3text) && /甲项目 \(alpha\)/.test(r3text), r3text.slice(0, 240));
   check("R3.2", "恢复胶囊带 revision", /revision="3"/.test(r3text) || /revision 3/.test(r3text), r3text.slice(0, 120));
   check("R3.3", "恢复胶囊保留状态字段", /objective: RELAY_OBJECTIVE/.test(r3text), r3text.slice(0, 200));
 
@@ -99,7 +102,9 @@ try {
   const item = (r4.decisions || []).find(x => x.memory_id === d1);
   check("R4.1", "决定返回五个字段", item && ["content", "decided_at", "state", "basis", "source"].every(f => item[f] !== undefined && item[f] !== null), JSON.stringify(item));
   check("R4.2", "同主题键冲突并排", (r4.conflicts || []).some(c => c.key === "release" && c.items.length === 2), JSON.stringify(r4.conflicts));
-  check("R4.3", "旧卡只标类别未知", (r4.legacy_unknown?.count ?? 0) >= 0 && !JSON.stringify(r4.decisions || []).includes("20260101"), JSON.stringify(r4.legacy_unknown));
+  check("R4.3", "旧卡只标类别未知", (r4.legacy_unknown?.count ?? 0) >= 1
+    && (r4.legacy_unknown?.ids || []).includes("20260101-0001")
+    && !JSON.stringify(r4.decisions || []).includes("20260101-0001"), JSON.stringify(r4.legacy_unknown));
 
   // R5：未绑定与不可用必须明说。
   const r5 = inject([], { CP_PROJECT_ID: "" });

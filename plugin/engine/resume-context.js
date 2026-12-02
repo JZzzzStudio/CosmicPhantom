@@ -14,6 +14,7 @@ import { truncateUtf8 } from "./lib/text-budget.js";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loadCurrentState } from "./current-state.js";
+import { projectFromArgs } from "./lib/project.js";
 import { renderStateBlock } from "./lib/state-render.js";
 
 const POLICY_FILE = "reply-policy.json";
@@ -259,8 +260,11 @@ function main() {
   const root = rootFromArgs();
   const get = key => { const i = args.indexOf(key); return i >= 0 ? args[i + 1] : undefined; };
   try {
-    if (command === "render" || command === "bootstrap") process.stdout.write(renderRecovery(root, Number(get("--bytes") || configRecoveryBytes(root))));
-    else if (command === "show") output({ policy: loadPolicy(root), state: loadCurrentState(root), manifest: inspectManifest(root) });
+    // 2026-12-02（P4）：胶囊也要能按项目读取，否则分片实例的恢复会读到空状态。
+    const projectBinding = projectFromArgs(root, args);
+    const projectId = projectBinding.bound ? projectBinding.project.id : undefined;
+    if (command === "render" || command === "bootstrap") process.stdout.write(renderRecoveryReport(root, Number(get("--bytes") || configRecoveryBytes(root)), { project: projectBinding }).text);
+    else if (command === "show") output({ policy: loadPolicy(root), state: loadCurrentState(root, { projectId }), manifest: inspectManifest(root) });
     else if (command === "fingerprint") { const fp = fingerprints(root); output(fp); process.exitCode = fp.ok ? 0 : 1; }
     else if (command === "check") {
       const policy = loadPolicy(root);

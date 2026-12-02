@@ -24,6 +24,9 @@ run('sanitize（无个人路径/密钥）', ['scripts/check-sanitize.cjs']);
 run('public surface（公开入口无私有接线）', ['scripts/check-public-surface.cjs']);
 run('engine consistency（根↔plugin 同步 + 无宿主品牌文件）', ['scripts/check-engine-consistency.cjs']);
 
+// 接力验收（R1–R5）：独立于实例数据的端到端检查，避免“脚本能跑但没人跑”。
+run('relay acceptance（R1–R5）', ['scripts/verify-relay.mjs']);
+
 // 自检：有数据仓/事件库才跑 verify，纯代码仓跳过（不算失败）
 if (existsSync(join(ROOT, 'events.db'))) {
   run('verify（实例自检）', ['--experimental-sqlite', 'memory-cli.js', 'verify'], { optional: false });

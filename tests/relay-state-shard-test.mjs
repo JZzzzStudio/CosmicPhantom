@@ -52,6 +52,10 @@ try {
   // 读写按项目隔离。
   const writeA = state(["update", "--project", "alpha", "--expected-revision", "4", "--actor", "p4"], JSON.stringify({ nextActions: ["ALPHA_TASK"] }));
   ok("alpha 写入成功", parse(writeA.stdout).updated === true, writeA.stdout || writeA.stderr);
+  // 第二次更新：历史版本的 present 曾会落盘，这里固定住。
+  const writeA2 = state(["update", "--project", "alpha", "--expected-revision", "5", "--actor", "p4"], JSON.stringify({ summary: "第二次" }));
+  ok("alpha 第二次更新成功", parse(writeA2.stdout).updated === true, writeA2.stdout || writeA2.stderr);
+
   const writeB = state(["update", "--project", "beta", "--expected-revision", "0", "--actor", "p4"], JSON.stringify({ nextActions: ["BETA_TASK"] }));
   ok("beta 首次写入成功", parse(writeB.stdout).updated === true, writeB.stdout || writeB.stderr);
   const readA = parse(state(["show", "--project", "alpha"]).stdout);
@@ -59,6 +63,12 @@ try {
   ok("alpha 只看到自己的待办", readA.nextActions?.includes("ALPHA_TASK") && !readA.nextActions?.includes("BETA_TASK"), JSON.stringify(readA.nextActions));
   ok("beta 只看到自己的待办", readB.nextActions?.includes("BETA_TASK") && !readB.nextActions?.includes("ALPHA_TASK"), JSON.stringify(readB.nextActions));
   const tsDir = join(ROOT, "state-timestamps");
+  const alphaPersisted = parse(readFileSync(alphaFile, "utf8"));
+  ok("状态文件不含内部 present 字段", alphaPersisted.state && !("present" in alphaPersisted.state), JSON.stringify(Object.keys(alphaPersisted.state || {})));
+  ok("show 输出不含 present", !("present" in parse(state(["show", "--project", "alpha"]).stdout)));
+  const badId = state(["show", "--project", "BAD"]);
+  ok("非法项目 id 返回 JSON 而非堆栈", badId.status === 1 && parse(badId.stdout).code === "PROJECT_ID_INVALID" && !/^s+at /m.test(badId.stderr || ""), (badId.stdout || "") + (badId.stderr || "").slice(0, 120));
+
   ok("时间戳也按项目分开", existsSync(join(tsDir, "alpha.json")), existsSync(tsDir) ? readdirSync(tsDir).join(",") : "missing");
 
   // 未绑定读取不得看到项目状态。
