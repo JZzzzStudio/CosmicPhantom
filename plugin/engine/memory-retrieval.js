@@ -3,13 +3,6 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { recordCall, recordFallback } from "./lib/failopen.js";
 import { sourceVisibility, sourcesVisible } from "./lib/source-visibility.js";
-// T03：图精炼模块按需加载（沙箱测试只复制根文件时会缺依赖 → 缺就退化为不启用，绝不阻塞检索）
-let refineGraph = null, buildEdgesLocal = null, loadEntitiesLocal = null;
-try {
-  ({ refine: refineGraph } = await import("./graph-refine.js"));
-  ({ buildEdges: buildEdgesLocal, loadEntities: loadEntitiesLocal } = await import("./graph-edges.js"));
-} catch { /* fail-open：无图模块则只走原有排序 */ }
-
 let residentDomainDocs = null;
 try { ({ residentDomainDocs } = await import("./memory-domains.js")); } catch { /* fail-open：缺三域模块则域层禁用并计数 */ }
 
@@ -390,83 +383,6 @@ function finalizeRanked(ranked, options, matchedCount) {
     ...(options.semanticLowConfidence ? { semanticLowConfidence: true } : {}) };
 }
 
-// 图精炼（T03）：links.json 的 derived 段 → 局部分数平滑。默认关（CP_REFINE=1 或 options.refine 开启），
-//   任何异常 fail-open 回原排序（不变式 I3：不许比今天更差）。
-const docsEdgeCache = new WeakMap();
-function entitiesLocal(memoryDir) { try { return loadEntitiesLocal(memoryDir || process.cwd()); } catch { return []; } }
-let derivedCache = null;
-// 键名对齐（2026-11-19 修）：graph-build 自 11-19 起只写 candidates、删 derived；
-//   而这里一直只读 derived → 2093 条边一次未被消费。现在读哪个键是显式选择，不靠默认值沉默。
-//   CP_REFINE_SOURCE=candidates 时才用候选边（降级注释认為「词面/共现证据不足」，所以默认不启用）。
-function refineSourceKey() {
-  return process.env.CP_REFINE_SOURCE === "candidates" ? "candidates" : "derived";
-}
-function loadDerived(memoryDir) {
-  recordCall("retrieval.refine.loadEdges");
-  const key = refineSourceKey();
-  try {
-    const p = join(memoryDir, "links.json");
-    const st = statSync(p);
-    if (derivedCache && derivedCache.mtimeMs === st.mtimeMs && derivedCache.key === key) {
-      if (!derivedCache.edges) recordFallback("retrieval.refine.loadEdges", `${key}-empty(cached)`);
-      return derivedCache.edges;
-    }
-    const j = JSON.parse(readFileSync(p, "utf8"));
-    const raw = (j && j[key]) || {};
-    const edgeCount = Object.keys(raw).length;
-    const edges = new Map(Object.entries(raw).map(([id, list]) => [id, Array.isArray(list) ? list : []]));
-    if (!edgeCount) {
-      const other = key === "derived" ? "candidates" : "derived";
-      const otherPresent = !!(j && j[other] && Object.keys(j[other]).length);
-      recordFallback("retrieval.refine.loadEdges",
-        otherPresent ? `no-${key}(opt-in-required:${other}-present)` : `no-${key}-key`);
-    }
-    derivedCache = { mtimeMs: st.mtimeMs, key, edges: edges.size ? edges : null };
-    return derivedCache.edges;
-  } catch { recordFallback("retrieval.refine.loadEdges", "unreadable"); return null; }
-}
-function applyRefine(ranked, docs, options) {
-  recordCall("retrieval.refine");
-  try {
-    if (!ranked.length) return ranked;
-    let edges = options.refineEdges || loadDerived(options.memoryDir);
-    // 评测/沙箱场景：传进来的 docs 与生产图不同域 → 就地造边（按 docs 数组缓存，一次）
-    if ((!edges || !ranked.some(d => edges.has(String(d.meta?.id || d.path)))) && Array.isArray(docs) && docs.length <= 5000) {
-      if (!docsEdgeCache.has(docs)) {
-        const payload = docs.filter(d => d.meta && d.meta.id).map(d => ({ id: String(d.meta.id), meta: d.meta, raw: d.raw }));
-        const built = buildEdgesLocal(payload, entitiesLocal(options.memoryDir));
-        if (!built.edges.size) recordFallback("retrieval.refine.buildEdges", "empty-edges");
-        docsEdgeCache.set(docs, built.edges.size ? built.edges : null);
-      }
-      edges = docsEdgeCache.get(docs) || edges;
-    }
-    if (!edges || !refineGraph) {
-      recordFallback("retrieval.refine", !refineGraph ? "no-refine-module" : "no-edges");
-      return ranked;
-    }
-    const max = Math.max(...ranked.map(d => d.baseScore || 0), 1e-9);
-    const seed = new Map(ranked.map(d => [String(d.meta?.id || d.path), (d.baseScore || 0) / max]));
-    const envOpts = process.env.CP_REFINE_OPTS ? JSON.parse(process.env.CP_REFINE_OPTS) : {};
-    const out = refineGraph(seed, edges, { ...envOpts, ...(options.refineOpts || {}) });
-    if (!out || !out.scores || !out.scores.size) return ranked;
-    const byId = new Map(ranked.map(d => [String(d.meta?.id || d.path), d]));
-    // 融合：保留原分量的量纲，用精炼分（0~1）做乘性加权 —— 单用精炼分会把 BM25 尺度盖掉，
-    //   单用 max() 又等于没生效（实测：47.7→47.7 完全不变）。
-    const ordered = [...out.scores.entries()]
-      .map(([id, sc]) => { const d = byId.get(id); return d ? { ...d, score: d.score * (0.5 + sc), refined: +sc.toFixed(4) } : null; })
-      .filter(Boolean)
-      .sort((a, b) => b.score - a.score);
-    // 物化项（原本不在结果里的桥接卡）按文档查回，落在末尾
-    for (const m of out.materialized || []) {
-      if (byId.has(m.id)) continue;
-      const d = (docs || []).find(x => String(x.meta?.id || x.path) === m.id);
-      const floor = Math.min(...ordered.map(o => o.score), 1) * 0.98;
-      if (d) ordered.push({ ...d, baseScore: 0, score: floor, materialized: true, status: statusOf(d.meta) });
-    }
-    return ordered.length ? ordered : ranked;
-  } catch { recordFallback("retrieval.refine", "exception"); return ranked; }
-}
-
 export function visibleLegacyEntries(root, entries) {
   const allows = sourceVisibility(root);
   return entries.filter(({ meta }) => meta?.scope !== "agent" &&
@@ -523,8 +439,6 @@ export function retrieveMemories(query, options = {}) {
     intentFactor: options.intentFactor ?? intent.factor,
   };
   let ranked = scoreMemoryDocs(query, docs, options);
-  const refineOn = options.refine === true || (options.refine !== false && process.env.CP_REFINE === "1");
-  if (refineOn) ranked = applyRefine(ranked, docs, options);
   return withDomainInfo(finalizeRanked(ranked, options), merged);
 }
 

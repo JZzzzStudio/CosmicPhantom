@@ -273,13 +273,6 @@ try {
   });
   writeFileSync(join(root, "memories", "20260113-9002.md"),
     `---\nid: 20260113-9002\ncreated: ${ownDate}T12:00:00+00:00\nsource: manual:scope-control\nscope: workspace\nstatus: 🟢当前\n---\n${legacyWorkspace}\n`);
-  success(json(cli("view", "init")));
-  const currentView = () => success(json(cli("view", "show", "current")));
-  check("global current view / only global active cards", () => {
-    const result = currentView();
-    requireThat(result.data.body.includes(legacyBody));
-    noMarkers(result.wire, [legacyWorkspace]);
-  });
   const unrelated = join(sandbox, "another-instance");
   mkdirSync(unrelated);
   for (const [instance, objective] of [[root, firstState], [unrelated, otherState]]) {
@@ -422,9 +415,6 @@ try {
     noMarkers(listed.wire, [redactedCopy.body, purgedCopy.body]);
     requireThat(listed.wire.includes(unaffected.body));
     requireThat(retrieval.search(unaffected.body).text.includes(unaffected.body));
-    const view = currentView();
-    noMarkers(view.wire, [redactedCopy.body, purgedCopy.body, legacyBody, legacyWorkspace]);
-    requireThat(view.data.body.includes(unaffected.body));
   });
   check("after / old daily projection cannot reintroduce a withdrawn decision", () => {
     for (const f of targets) {

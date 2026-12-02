@@ -8,10 +8,10 @@ const root = path.resolve(__dirname, "..", "..");
 const target = path.join(root, "plugin", "engine");
 const files = [
   "arrival-check.js", "candidate-distill.js", "candidate-review.js", "candidates.js", "current-state.js", "dates.js", "decision-cards.js",
-  "embed-tokenizer.js", "embed.js", "events.js", "graph-edges.js", "graph-refine.js",
-  "identity-card.js", "inject-config.js", "inject.js", "legacy-memory-compat.js", "link-graph.js", "log_turn.js", "memory-cli.js",
+  "embed-tokenizer.js", "embed.js", "events.js",
+  "identity-card.js", "inject-config.js", "inject.js", "legacy-memory-compat.js", "log_turn.js", "memory-cli.js",
   "memory-domains.js", "memory-migrate.js", "memory-retrieval.js", "privacy-probe.js", "reply-check.js", "resume-context.js", "session-adapter.js",
-  "skills-sync.js", "topic-tree.js", "validate.js",
+  "skills-sync.js", "validate.js",
 ];
 const dirs = ["lib/binary-vec.js", "lib/context-contract.cjs", "lib/failopen.js", "lib/instance-auth.js", "lib/memory-feedback.js", "lib/source-visibility.js", "lib/state-contract.js", "lib/state-render.js", "lib/sync-check.js", "lib/text-budget.js", "lib/verify-absorbed.js", "resources/mcp-server/index.js"];
 for (const relative of [...files, ...dirs]) {

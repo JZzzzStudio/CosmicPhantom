@@ -49,7 +49,7 @@ const P2 = entity("project", "ent-beta", "[项目·beta] 合成项目卡：青�
 const G1 = entity("preference", "ent-gamma", "[偏好·gamma] 合成偏好卡：回复必须先给结论再给理由", "global");
 
 // ---- 沙箱评测器：拷引擎 + eval，题目锚在域卡 memory_id 上 ----
-const ENGINE_FILES = ["memory-retrieval.js", "memory-domains.js", "embed.js", "embed-tokenizer.js", "link-graph.js", "skills-sync.js", "validate.js", "current-state.js", "package.json",
+const ENGINE_FILES = ["memory-retrieval.js", "memory-domains.js", "embed.js", "embed-tokenizer.js", "skills-sync.js", "validate.js", "current-state.js", "package.json",
   "lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/state-render.js", "lib/context-contract.cjs", "lib/binary-vec.js", "lib/memory-feedback.js"];
 for (const f of ENGINE_FILES) { const d = join(SB, f); mkdirSync(dirname(d), { recursive: true }); copyFileSync(join(REPO, f), d); }
 mkdirSync(join(SB, "eval"), { recursive: true });

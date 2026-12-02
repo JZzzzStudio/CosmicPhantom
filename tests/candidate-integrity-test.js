@@ -10,7 +10,7 @@ const SB = fs.mkdtempSync(path.join(os.tmpdir(), "cp-candidate-integrity-"));
 const ROOT = path.join(SB, "root");
 fs.mkdirSync(path.join(ROOT, "memories"), { recursive: true });
 fs.mkdirSync(path.join(ROOT, "daily"), { recursive: true });
-for (const file of ["memory-cli.js", "memory-retrieval.js", "validate.js", "candidates.js", "candidate-review.js", "package.json", "link-graph.js", "skills-sync.js", "current-state.js"]) {
+for (const file of ["memory-cli.js", "memory-retrieval.js", "validate.js", "candidates.js", "candidate-review.js", "package.json", "skills-sync.js", "current-state.js"]) {
   fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 }
 fs.mkdirSync(path.join(ROOT, "lib"), { recursive: true });

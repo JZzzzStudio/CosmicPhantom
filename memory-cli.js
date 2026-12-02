@@ -31,7 +31,45 @@ import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { listMemoryFiles, listMemoryEntries, findEntry, appendEntry, mutateEntryById, bucketStats, loadMemoryDocs, normalizeText, readMemoryMeta, retrieveMemories, retrieveMemoriesHybrid, scoreMemoryDocs, tokenize, truncateUtf8, visibleLegacyEntries } from "./memory-retrieval.js";
 import { assertSourceVisible, sourceVisibility, sourcesVisible } from "./lib/source-visibility.js";
-import { backfillSupersedes, buildLinks, queryLinks, queryRefs, queryLineage, queryGraph, setField } from "./link-graph.js";
+// link-graph 已下线（2026-12-03）；ref-hunt 只需要这一个纯函数。
+function setField(text, key, value) {
+  const line = `${key}: ${value}`;
+  const pattern = new RegExp(`^${key}:.*$`, "m");
+  return pattern.test(text)
+    ? text.replace(pattern, line)
+    : text.replace(/^---\n([\s\S]*?)\n---/, (all, front) => `---\n${front}\n${line}\n---`);
+}
+
+/** 反转 superseded_by 为 supersedes（版本链反向边）。只动卡片元数据，不碰图。 */
+function backfillSupersedes(root, { dryRun = false } = {}) {
+  const entries = listMemoryEntries(MEM_DIR);
+  const byId = new Map(entries.map(e => [String(e.meta?.id || ""), e]));
+  const fieldOf = (entry, key) => {
+    const hit = String(entry.raw || "").match(new RegExp(`^${key}:\\s*(.*)$`, "m"));
+    return hit ? hit[1].trim() : "";
+  };
+  const needs = new Map();
+  for (const entry of entries) {
+    const id = String(entry.meta?.id || "");
+    for (const target of fieldOf(entry, "superseded_by").split(/[,，]/).map(item => item.trim()).filter(Boolean)) {
+      if (target.startsWith("distilled/") || !byId.has(target)) continue;
+      if (!needs.has(target)) needs.set(target, new Set());
+      needs.get(target).add(id);
+    }
+  }
+  const changed = [];
+  let unchanged = 0;
+  for (const [target, olds] of needs) {
+    const have = new Set(fieldOf(byId.get(target), "supersedes").split(/[,，]/).map(item => item.trim()).filter(Boolean));
+    const add = [...olds].filter(id => !have.has(id));
+    if (!add.length) { unchanged += 1; continue; }
+    const value = [...have, ...add].join(", ");
+    if (dryRun) { changed.push({ id: target, added: add, wouldBe: value }); continue; }
+    const result = mutateEntryById(MEM_DIR, target, raw => setField(raw, "supersedes", value));
+    if (result.ok) changed.push({ id: target, added: add, now: value });
+  }
+  return { dryRun, changed, unchanged, total: entries.length };
+}
 import { checkSkillSync } from "./skills-sync.js";
 // Candidate storage is optional for legacy sandboxes that only exercise the active-memory path.
 // The candidate command reports a visible error when its module is absent; ordinary commands keep working.
@@ -68,10 +106,7 @@ let privacyProbe = null, globalSurfaceFiles = [];
 let instanceAuth = null;
 try { instanceAuth = await import("./lib/instance-auth.js"); } catch {}
 
-// F52 表示层（T04）：同样可选装载，缺模块时跳过
-let treeBuild = null, treeStatsFn = null;
 // F54 标签体检（T05）：同样可选装载
-try { ({ buildTree: treeBuild, treeStats: treeStatsFn } = await import("./topic-tree.js")); } catch {}
 try { ({ probe: privacyProbe, GLOBAL_SURFACE_FILES: globalSurfaceFiles } = await import("./privacy-probe.js")); } catch {}
 try { ({ checkSync: checkSyncRepos, checkMap: checkDirectoryMap } = await import("./lib/sync-check.js")); } catch {}
 
@@ -851,7 +886,6 @@ function cmdSupersede(oldId, newId, opts = {}) {
       return next;
     });
     if (!r.ok) return out({ ok: false, error: r.reason });
-    buildLinks(ROOT);
     return out({ ok: true, rollback: oldId });
   }
   if (!oldId || !newId) return out({ ok: false, error: "用法: supersede <旧id> <新id> [--preview]" });
@@ -873,7 +907,7 @@ function cmdSupersede(oldId, newId, opts = {}) {
       ok: true, preview: true, oldId, newId, oldStatus: oldEntry.meta.status,
       will: asConflict
         ? ["旧卡 status → ⚠️冲突", `旧卡 conflicts_with → ${newId}`, "重建链接图"]
-        : ["旧卡 status → 🕰️过去", `旧卡 superseded_by → ${newId}`, "重建链接图 + backfillSupersedes"],
+        : ["旧卡 status → 🕰️过去", `旧卡 superseded_by → ${newId}`, "重建链接图"],
     });
   }
   if (asConflict) {
@@ -883,7 +917,6 @@ function cmdSupersede(oldId, newId, opts = {}) {
       return next;
     });
     if (!rc.ok) return out({ ok: false, error: rc.reason });
-    buildLinks(ROOT);
     return out({ ok: true, conflict: oldId, with: newId });
   }
   const r = mutateEntryById(MEM_DIR, oldId, (raw) => {
@@ -895,8 +928,7 @@ function cmdSupersede(oldId, newId, opts = {}) {
   });
   if (!r.ok) return out({ ok: false, error: r.reason });
   const rl = backfillSupersedes(ROOT, {});
-  if (!rl.dryRun) buildLinks(ROOT);
-  out({ ok: true, superseded: oldId, by: newId, file: r.file, relink: { changed: rl.changed?.length, unchanged: rl.unchanged } });
+  out({ ok: true, superseded: oldId, by: newId, file: r.file, relink: { changed: rl.changed.length, unchanged: rl.unchanged } });
 }
 
 // 纠正登记（S2-2，2026-11-18）：把「用户纠错」变成可累积信号
@@ -1683,44 +1715,6 @@ function cmdVerify() {
     });
     if (badEpi.length) stale.push(`[F34] ${badEpi.length} 条推断/自评类条目被标为🟢当前（${badEpi.slice(0, 3).map((e) => (e.meta || {}).id).join(",")}）——降为⏳待验证或补证据后改 fact`);
   } catch {}
-  // F53 语义邻接守卫（2026-11-18）：边太稀 → 扩散等于空转；孤立太多 → 图退化成点集。
-  let graphInfo = null;
-  try {
-    const lp = join(ROOT, "links.json");
-    if (existsSync(lp)) {
-      const lj = JSON.parse(readFileSync(lp, "utf8"));
-      const st = lj.candidateStats || null;
-      const edgesN = st ? st.edges : 0;
-      const isoRate = st ? st.isolatedRate : 1;
-      // F53 消费方一致性（2026-11-19 补）：光有边不够，还得看「写的那段」和「读的那段」是否同一个键。
-      //   事故复原：graph-build 写 candidates、applyRefine 读 derived（被 delete）→ 2093 条边无人消费，
-      //   而这里只看 candidateStats.edges=2093 就报绿 —— 监控测的不是机制实际用的那条数据。
-      const hasDerived = !!(lj.derived && Object.keys(lj.derived).length);
-      const hasCandidates = !!(lj.candidates && Object.keys(lj.candidates).length);
-      const refineKey = process.env.CP_REFINE_SOURCE === "candidates" ? "candidates" : "derived";
-      const consumed = refineKey === "candidates" ? hasCandidates : hasDerived;
-      // 机制已被用户废弃（2026-11-19）：针对它的检查必须一起结项，
-      //   否则红灯常亮 = 没人再看红灯（比不报更糟）。结论仍留在 graphInfo 里可见，只是不计 stale。
-      const deprecated = lj.refineDeprecated === true;
-      const declaredDowngrade = lj.refineMode === 'candidates-only' || deprecated;
-      graphInfo = { edges: edgesN, isolatedRate: isoRate, builtAt: st ? st.builtAt : null, sourceKey: refineKey, consumed, deprecated };
-      if (!st) stale.push("[F53] links.json 缺 candidateStats（未跑 graph-build）——邻接候选未生成");
-      else if (!deprecated) {
-        if (edgesN < 300) stale.push(`[F53] 语义邻接过稀：${edgesN} 条（<300），扩散等于空转——跑 memory-cli.js graph-build`);
-        if (isoRate > 0.35) stale.push(`[F53] 孤立卡占比 ${(isoRate * 100).toFixed(1)}%（>35%，2026-11-18 校准：当前语料 30%）——图已退化成点集`);
-      } else {
-        graphInfo.deprecatedNote = lj.refineDeprecatedReason || "关系层已废弃（2026-11-19），孤立率仅供参考";
-      }
-      graphInfo.refineMode = lj.refineMode || null;
-      if (!consumed) {
-        const msg = `[F53] 图数据与消费方口径不一致：写了 ${hasCandidates ? "candidates" : "（空）"}／读 ${refineKey}`
-          + ` → 候选边无人消费。显式降级请设 CP_REFINE_SOURCE=candidates，否则需补写 ${refineKey}`;
-        // 已显式声明的降级：不报红灯（否则红灯常亮=没人看），但必须留痕可见
-        if ((declaredDowngrade && refineKey === 'derived') || deprecated) graphInfo.declaredDowngrade = lj.refineModeReason || true;
-        else stale.push(msg);
-      }
-    }
-  } catch (e) { graphInfo = { error: String(e.message || e).slice(0, 80) }; }
   // F56 fail-open 守卫（2026-11-19）：兜底触发率 100% = 该机制从未真正生效（死机制）。
   //   起因：graph-build 写 candidates、applyRefine 读 derived，2093 条边一次未被消费，
   //   而 verify 只看 candidateStats 报绿灯 —— 三类口径不交叉校验的典型事故。
@@ -1740,21 +1734,6 @@ function cmdVerify() {
         + dead.slice(0, 5).map((d) => `${d.name}${d.topReasons && d.topReasons[0] ? `(${d.topReasons[0]})` : ""}`).join("；"));
     }
   } catch (e) { failopenInfo = { error: String(e.message || e).slice(0, 80) }; }
-  // F52 表示层守卫（T04：树与语料不同步 / 体积超限）
-  let treeInfo = null;
-  try {
-    const entries = listMemoryEntries(MEM_DIR);
-    const fresh = treeBuild ? treeBuild(entries).corpusHash : null;
-    const st = treeStatsFn ? treeStatsFn(ROOT, entries) : { present: false, bytes: 0, ratio: null };
-    let built = null;
-    try { built = JSON.parse(readFileSync(join(ROOT, "views", "topics", "index.json"), "utf8")).corpusHash; } catch {}
-    treeInfo = { present: st.present, corpusHash: built, expected: fresh, bytes: st.bytes, ratio: st.ratio };
-    if (!st.present) stale.push("[F52] 表示层缺失：views/topics 不存在（跑 memory-cli.js tree）");
-    else {
-      if (built !== fresh) stale.push("[F52] 主题树过期：corpusHash " + String(built).slice(0, 8) + " ≠ " + fresh.slice(0, 8) + "（跑 memory-cli.js tree 重建）");
-      if (st.ratio > 0.3) stale.push("[F52] 表示层体积 " + (st.ratio * 100).toFixed(1) + "% 超过语料 30%（下游会膨胀成负担）");
-    }
-  } catch (e) { treeInfo = { error: String(e.message || e).slice(0, 80) }; }
   // F55 隐私探针（T13，2026-11-19）：非 global 作用域的卡，内容不得出现在全局注入面。
   let privacyInfo = null;
   try {
@@ -1837,7 +1816,7 @@ function cmdVerify() {
   } catch (error) {
     relayInfo = { error: String(error.message || error).slice(0, 120) };
   }
-  out({ auditedAt: new Date().toISOString(), mode: MODE, root: ROOT, domains: domainsInfo, relay: relayInfo, semantic: semanticInfo, total: entries.length, fields: { cards: entries.length, situation: situationCount, entities: entitiesCount, epistemic: epistemicDist, correctionsTop, conflicts: conflictCards.length, conflictIds: conflictCards.slice(0, 5) }, noise, empty, legacy, noiseRate: entries.length ? +(noise / entries.length).toFixed(3) : 0, bad: bad.slice(0, 20), stale, indexDrift: drift, indexHint: drift ? "索引与真源不一致，运行 index 重建" : undefined, absorption, injections, work: workInfo, coverage: coverageInfo, candidates: candidateInfo, sync: syncInfo, map: mapInfo, graph: graphInfo, failopen: failopenInfo, privacy: privacyInfo, tree: treeInfo });
+  out({ auditedAt: new Date().toISOString(), mode: MODE, root: ROOT, domains: domainsInfo, relay: relayInfo, semantic: semanticInfo, total: entries.length, fields: { cards: entries.length, situation: situationCount, entities: entitiesCount, epistemic: epistemicDist, correctionsTop, conflicts: conflictCards.length, conflictIds: conflictCards.slice(0, 5) }, noise, empty, legacy, noiseRate: entries.length ? +(noise / entries.length).toFixed(3) : 0, bad: bad.slice(0, 20), stale, indexDrift: drift, indexHint: drift ? "索引与真源不一致，运行 index 重建" : undefined, absorption, injections, work: workInfo, coverage: coverageInfo, candidates: candidateInfo, sync: syncInfo, map: mapInfo, failopen: failopenInfo, privacy: privacyInfo });
 }
 
 function cmdDistill(days = 30, dryRun = false) {
@@ -1935,7 +1914,6 @@ function cmdRefHunt(apply = false) {
       const next = setField(entry.raw, "ref", `[${c.suggestedRef.join(", ")}]`);
       if (next !== entry.raw) { mutateEntryById(MEM_DIR, c.id, () => next); applied++; details.push({ id: c.id, ref: `[${c.suggestedRef.join(", ")}]` }); }
     }
-    if (applied) buildLinks(ROOT);   // ref 变化后重生成派生索引
   }
   out({ dryRun: false, scanned: files.length, candidates: candidates.length, applied, skipped, backedUp, backupDir: backedUp ? join(BACKUP_DIR, "") : undefined, details, note: "ref 已写入 frontmatter；回滚=从 backupDir 恢复" });
 }
@@ -1998,90 +1976,6 @@ function cmdJudge() {
 // 视图声明在 views/<name>.json（name/description/expiryDays）；渲染产物 views/<name>.md；
 // 刷新时机 = 蒸馏后跑 view refresh --all（事件驱动，无定时任务）
 const VIEWS_DIR = join(ROOT, "views");
-
-function viewDecls() {
-  if (!existsSync(VIEWS_DIR)) return [];
-  return readdirSync(VIEWS_DIR).filter(f => f.endsWith(".json")).map(f => {
-    try { return { ...JSON.parse(normalize(readFileSync(join(VIEWS_DIR, f), "utf8"))), file: f }; }
-    catch { return null; }
-  }).filter(Boolean);
-}
-
-function renderCurrentView() {
-  const lines = [];
-  const groups = {};
-  for (const e of visibleLegacyEntries(ROOT, listMemoryEntries(MEM_DIR))) {
-    const meta = e.meta;
-    if ((meta.scope || "global") !== "global" || meta.status !== "🟢当前") continue;
-    const body = e.raw.replace(/^---[\s\S]*?\n---\s*/, "").replace(/\s+/g, " ").slice(0, 80);
-    const type = meta.type || "其它";
-    (groups[type] = groups[type] || []).push({ id: e.id, body });
-  }
-  for (const [type, items] of Object.entries(groups)) {
-    lines.push(`## ${type}（${items.length}）`);
-    for (const it of items) lines.push(`- \`${it.id}\` ${it.body}`);
-    lines.push("");
-  }
-  return lines.join("\n");
-}
-
-function renderView(decl) {
-  if (decl.name === "current" || decl.renderer === "current") return renderCurrentView();
-  return null;   // 未定义渲染器
-}
-
-function viewFreshness(name) {
-  const out = join(VIEWS_DIR, `${name}.md`);
-  if (!existsSync(out)) return { exists: false };
-  const raw = readFileSync(out, "utf8");
-  const m = raw.match(/<!-- view: (\S+) \| generatedAt: (\S+) \| expiryDays: (\d+) -->/);
-  if (!m) return { exists: true, parseError: true };
-  const gen = new Date(m[2]).getTime();
-  const ageDays = (Date.now() - gen) / 86400000;
-  return { exists: true, generatedAt: m[2], ageDays: +ageDays.toFixed(1), expired: ageDays > +m[3], expiryDays: +m[3] };
-}
-
-function cmdView(args) {
-  const sub = args[0] || "list";
-  if (sub === "list") {
-    const decls = viewDecls();
-    out({ views: decls.map(d => ({ name: d.name, description: d.description, expiryDays: d.expiryDays, ...viewFreshness(d.name) })), note: "视图声明 views/*.json；过期不自动刷新（事件驱动，distill 后 view refresh --all）" });
-    return;
-  }
-  if (sub === "init") {
-    mkdirSync(VIEWS_DIR, { recursive: true });
-    const f = join(VIEWS_DIR, "current.json");
-    if (existsSync(f)) return out({ created: false, error: "current.json 已存在" });
-    writeFileSync(f, JSON.stringify({ name: "current", description: "全局 🟢当前 旧版记忆条目按类型聚合", renderer: "current", expiryDays: 7 }, null, 2));
-    return out({ created: true, file: f });
-  }
-  const name = sub === "show" || sub === "refresh" ? args[1] : null;
-  const all = args.includes("--all");
-  if ((sub === "show" || sub === "refresh") && !name && !all) return out({ error: "用法: view show <name> | view refresh <name>|--all" });
-  const decls = viewDecls();
-  if (sub === "show") {
-    const d = decls.find(x => x.name === name);
-    if (!d) return out({ error: `视图 ${name} 未声明` });
-    const body = renderView(d);
-    if (body === null) return out({ error: `视图 ${name} 无渲染器` });
-    return out({ name, dryRun: true, body: `# 🧭 当前视图（${name}）\n\n> 预览渲染（dry-run 未写入）\n\n${body}` });
-  }
-  if (sub === "refresh") {
-    const targets = all ? decls : decls.filter(x => x.name === name);
-    const results = [];
-    for (const d of targets) {
-      const body = renderView(d);
-      if (body === null) { results.push({ name: d.name, ok: false, why: "无渲染器" }); continue; }
-      mkdirSync(VIEWS_DIR, { recursive: true });
-      const gen = new Date().toISOString();
-      const header = `<!-- view: ${d.name} | generatedAt: ${gen} | expiryDays: ${d.expiryDays} -->\n# 🧭 当前视图（${d.name}）\n\n> 声明式可刷新视图（对齐 Macro ai_projection）：蒸馏后 refresh --all 重生成\n\n`;
-      writeFileSync(join(VIEWS_DIR, `${d.name}.md`), header + body);
-      results.push({ name: d.name, ok: true, generatedAt: gen, expiryDays: d.expiryDays });
-    }
-    return out({ refreshed: results.length, results, note: "已写入 views/<name>.md；可回滚（重跑 refresh 或删 md 保留声明）" });
-  }
-  return out({ error: "用法: view list|init|show <name>|refresh <name>|--all" });
-}
 
 function cmdMirror() {
   mkdirSync(BACKUP_DIR, { recursive: true });
@@ -2230,7 +2124,6 @@ superseded_by: ${a.keepId}`);
     });
     if (r.ok) applied += 1;
   }
-  buildLinks(ROOT);   // 关联链重建（红线动作）
   out({ applied, groups: dups.length, linksRebuilt: true });
 }
 
@@ -2776,7 +2669,6 @@ switch (cmd) {
   case "distill": cmdDistill(Number(get("--days") || (/^\d+$/.test(args[1] || "") ? args[1] : 30)), args.includes("--dry-run")); break;
   case "ref-hunt": cmdRefHunt(args.includes("--apply")); break;
   case "judge": cmdJudge(); break;
-  case "view": cmdView(args.slice(1)); break;
   case "maintain": cmdMaintain(); break;
   case "stats": cmdStats(); break;
   case "compatibility":
@@ -2841,53 +2733,7 @@ switch (cmd) {
     break;
   }
   case "import": cmdImport(get("--from")); break;
-  case "tree": {
-    // T04 表示层：构建主题树 + 结构摘要（派生，可删可重建）
-    const { buildTree, writeTree, treeStats } = await import("./topic-tree.js");
-    const legacyEntries = listMemoryEntries(MEM_DIR);
-    const domainEntries = memoryDomains ? memoryDomains.activeDomainDocs(ROOT, () => true, { strict: false }) : [];
-    const entries = [...legacyEntries, ...domainEntries];
-    const tree = buildTree(entries);
-    const dir = writeTree(ROOT, tree);
-    out({ ok: true, dir, nodes: tree.nodes.length, corpusHash: tree.corpusHash, ...treeStats(ROOT, entries) });
-    break;
-  }
-  case "graph-build": {
-    // T03：从卡片派生语义邻接（共享标签按 df 加权 / 同实体 / 手写 ref），写入 links.json 的 derived 段。
-    const docs = loadMemoryDocs(MEM_DIR);
-    const { buildEdges, loadEntities } = await import("./graph-edges.js");
-    const entities = loadEntities(ROOT);
-    const { edges, stats } = buildEdges(docs.map(d => ({ id: String(d.meta?.id || d.path), meta: d.meta, raw: d.raw })), entities);
-    const lp = join(ROOT, "links.json");
-    let j = {};
-    try { j = JSON.parse(readFileSync(lp, "utf8")); } catch {}
-    const derived = {};
-    for (const [id, list] of edges) if (list.length) derived[id] = list;
-    // T03 降级（2026-11-19）：只写候选，不写派生边 —— 词面/共现证据不足以直接建边
-    j.candidates = derived;
-    delete j.derived;
-    j.candidateStats = { ...stats, builtAt: new Date().toISOString() };
-    // 显式降级声明（2026-11-19）：不写 derived 是决定，不是遗漏。写在这里，verify 才能区分
-    // 「有意关闭」和「写读口径断裂」——否则 F53 永久红灯，红灯常亮等于没有红灯。
-    j.refineMode = 'candidates-only';
-    j.refineModeReason = 'T03 降级 2026-11-19：词面/共现证据不足以直接建边；需要时显式 CP_REFINE_SOURCE=candidates';
-    writeFileSync(lp, JSON.stringify(j, null, 2) + String.fromCharCode(10));
-    out({ ok: true, ...j.candidateStats });
-    break;
-  }
-  case "relink": { const r = backfillSupersedes(ROOT, { dryRun: args.includes("--dry-run") }); if (!r.dryRun) buildLinks(ROOT); out(r); break; }
   case "supersede": cmdSupersede(args[1], args[2], { preview: args.includes("--preview"), rollback: args.includes("--rollback"), asConflict: args.includes("--as-conflict") }); break;
   case "correct": cmdCorrect(args[1], get("--note")); break;
-  case "links": out(queryLinks(ROOT, args[1])); break;
-  case "refs": out(queryRefs(ROOT, args[1])); break;
-  case "lineage": out(queryLineage(ROOT, args[1])); break;
-  case "graph": {
-    // 过滤 --root 及其值（K22 同族），实体取剩余全部参数
-    const rest = args.slice(1);
-    const ri = rest.indexOf("--root");
-    if (ri >= 0) rest.splice(ri, 2);
-    out(queryGraph(ROOT, rest.join(" ").trim()));
-    break;
-  }
-  default: out({ usage: "search|add|log|inject|current|resume|reply-check|arrival-check|index|verify|distill|maintain|stats|quota|import|events|expand|relink|links|refs|lineage|graph|ref-hunt|judge|view|feedback" });
+  default: out({ usage: "search|add|log|inject|current|resume|reply-check|arrival-check|index|verify|distill|maintain|stats|quota|import|events|expand|ref-hunt|judge|feedback" });
 }

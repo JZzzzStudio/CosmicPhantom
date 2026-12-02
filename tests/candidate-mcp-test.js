@@ -12,7 +12,7 @@ const ENGINE = path.join(SB, "engine");
 const ROOT = path.join(SB, "instance");
 for (const dir of ["memories", "daily", "lib"]) fs.mkdirSync(path.join(ROOT, dir), { recursive: true });
 const engineFiles = [
-  "memory-cli.js", "memory-retrieval.js", "validate.js", "candidates.js", "candidate-review.js", "package.json", "link-graph.js", "skills-sync.js",
+  "memory-cli.js", "memory-retrieval.js", "validate.js", "candidates.js", "candidate-review.js", "package.json", "skills-sync.js",
   "current-state.js", "events.js", "resume-context.js", "inject.js", "reply-check.js", "arrival-check.js", "log_turn.js",
   "resources/mcp-server/index.js",
 ];

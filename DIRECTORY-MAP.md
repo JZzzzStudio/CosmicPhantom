@@ -32,7 +32,6 @@
 | `templates/` | 引擎 | 接入配置、规格、票据和报告模板 | 当前协议和占位符 | 新机配置、`work/` 制品 | 当前模板；不得保留废止规则 |
 | `tests/` | 测试 | 当前回归和故障注入；`legacy/` 为退役链 | 引擎、临时沙箱 | 通过/失败证据 | 当前测试纳入默认链；遗留显式运行 |
 | `tools/` | 运行态/大件 | 便携运行时、模型辅助和系统工具 | Release 或本机安装 | 引擎命令 | 可重新下载；不入代码仓 |
-| `views/` | 派生 | 记忆视图生成物 | `memories/`、关系索引 | 人读视图 | 可删除重建 |
 | `work/` | 数据/在制品 | 当前规格和实施票据真源 | 用户确认、需求澄清 | 实施、测试、结案档案 | 完成后归档到 `.closed/` |
 | `work/cp-memory-domains/` | 数据/规格 | 三域记忆分区与跨域生命周期规格 | 用户确认的域、作用域、归类与 README 边界 | 实施与验收 | 常驻域已接入默认检索与注入，旧数据须显式迁移 |
 
@@ -97,7 +96,7 @@ reply-policy.json
 
 ### 治理、检索和关系
 
-`audit-due.cjs`、`change-ledger.cjs`、`context-lint.cjs`、`coverage-cards.cjs`、`dates.js`、`decision-cards.js`、`doctor.cjs`、`dream.js`、`embed-tokenizer.js`、`embed.js`、`graph-edges.js`、`graph-refine.js`、`link-graph.js`、`privacy-probe.js`、`tag-normalize.js`、`topic-tree.js`、`update-snapshot.js`、`work.cjs`
+`audit-due.cjs`、`change-ledger.cjs`、`context-lint.cjs`、`coverage-cards.cjs`、`dates.js`、`decision-cards.js`、`doctor.cjs`、`embed-tokenizer.js`、`embed.js`、`privacy-probe.js`、`update-snapshot.js`、`work.cjs`
 
 ### 接入、同步和运行配置
 

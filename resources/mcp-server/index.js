@@ -22,10 +22,6 @@
  *   update_current_state {expectedRevision, patch, actor?, source?}  显式更新接力状态
  *   get_recovery_context {}  读取低 Token 回复规则与当前状态恢复胶囊
  *   —— 以下 4 个为只读双向链接工具（复用 link-graph.js 原语，纯查询无副作用）——
- *   memory_links   {id}      单节点出入边（superseded_by/supersedes/ref/referenced_by）
- *   memory_refs    {id}      反向反查（谁取代了本节点）
- *   memory_lineage {id}      决策演变全链路（最新→最旧）
- *   memory_graph   {entity}  按实体（ref 值子串）反查相关纸条
  */
 import { readFileSync, readdirSync, existsSync, statSync, appendFileSync, writeFileSync } from "node:fs";
 import { listMemoryEntries, visibleLegacyEntries } from "../../memory-retrieval.js";
@@ -42,7 +38,6 @@ const ENGINE_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 // 双向链接层（P0 只读工具）：直接复用 link-graph.js 原语。
 // 与"单实现原则"不冲突——memory-cli 的 links/refs/lineage/graph 命令也只是这些原语的薄壳，
 // MCP 直接调用同一函数，零行为分叉；纯读、无副作用、不碰 events.db/memories。
-import { queryLinks, queryRefs, queryLineage, queryGraph } from "../../link-graph.js";
 
 const DEFAULT_ROOT = join(homedir(), ".cosmic-phantom");
 const rootArgIndex = process.argv.indexOf("--root");
@@ -391,71 +386,6 @@ function updateCurrentStateTool(params) {
   }
 }
 
-// ---------- 双向链接只读工具（复用 link-graph.js 原语，纯查询无副作用） ----------
-// 透明说明：link-graph.js 的 queryLinks 原语只返回 superseded_by/supersedes/ref，
-// 不含 referenced_by（反向边属 queryRefs 原语）。memory_links 要求单节点"出入边"齐全，
-// 故组合 queryLinks + queryRefs 两个读原语，未修改 link-graph.js（无静默改）。
-// 验收发现（2026-08-29）：links.json 节点键=绝对路径（去 .md），工具描述却引导短 id
-// → 短 id 一律 found:false。修法：工具层短 id 解析（文件名即 id 惯例：memories/<id>.md 含
-// 过去/ 子目录，递归兜底），已含路径分隔/盘符的入参原样透传。
-function resolveCardId(raw) {
-  const id = String(raw || "").trim();
-  if (!id || /[\\/:]/.test(id)) return id;
-  const hit = (p) => { try { return existsSync(p) ? p.slice(0, -3) : null; } catch { return null; } };
-  const direct = hit(join(ROOT, "memories", id + ".md")) || hit(join(ROOT, "memories", "过去", id + ".md"));
-  if (direct) return direct;
-  let found = null;
-  const walk = (dir) => {
-    if (found) return;
-    let entries; try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const e of entries) {
-      const p = join(dir, e.name);
-      if (e.isDirectory()) walk(p);
-      else if (e.name === id + ".md") { found = p.slice(0, -3); return; }
-    }
-  };
-  walk(join(ROOT, "memories"));
-  return found || id;
-}
-
-function memoryLinks(params) {
-  const id = resolveCardId(params.id);
-  if (!id) return text("id 为空", true);
-  const q = queryLinks(ROOT, id);
-  if (!q.found) return text(JSON.stringify({ id: params.id, found: false }), true);
-  const r = queryRefs(ROOT, id);
-  return text(JSON.stringify({
-    id: q.id, found: true,
-    superseded_by: q.superseded_by,   // 我取代了谁（旧）
-    supersedes: q.supersedes,         // 谁取代了我（新）
-    ref: q.ref,                       // 实体引用（人/项目/决策）
-    referenced_by: r.referenced_by || [], // 谁 supersedes 了我（反向反查）
-  }, null, 2));
-}
-
-function memoryRefs(params) {
-  const id = resolveCardId(params.id);
-  if (!id) return text("id 为空", true);
-  const r = queryRefs(ROOT, id);
-  if (!r.found) return text(JSON.stringify({ id: params.id, found: false }), true);
-  return text(JSON.stringify({ id: r.id, found: true, referenced_by: r.referenced_by }, null, 2));
-}
-
-function memoryLineage(params) {
-  const id = resolveCardId(params.id);
-  if (!id) return text("id 为空", true);
-  const r = queryLineage(ROOT, id);
-  if (!r.found) return text(JSON.stringify({ id: params.id, found: false }), true);
-  return text(JSON.stringify({ id: r.id, found: true, latest: r.latest, chain: r.chain }, null, 2));
-}
-
-function memoryGraph(params) {
-  const entity = (params.entity || "").trim();
-  if (!entity) return text("entity 为空", true);
-  const r = queryGraph(ROOT, entity);
-  return text(JSON.stringify({ entity: r.entity, found: r.found, ids: r.ids }, null, 2));
-}
-
 // ---------- MCP 协议（JSON-RPC 2.0 over stdio） ----------
 const TOOLS = [
   { name: "recall_memory", description: "检索已确认活跃记忆（候选和原始事件不进默认检索）", inputSchema: { type: "object", properties: { query: { type: "string", description: "查询词" }, top: { type: "integer", minimum: 1, maximum: 50, description: "返回条数，默认 5" }, since: { type: "string", description: "起始日期（含），YYYY-MM-DD 或 ISO" }, until: { type: "string", description: "截止日期（含），YYYY-MM-DD 或 ISO" }, scope: { type: "string", enum: ["global", "workspace"] }, domain: { type: "string", enum: ["project", "preference", "knowledge"], description: "显式单域检索（覆盖常驻两域）" }, cross_domain: { type: "boolean", description: "显式跨域检索" } }, required: ["query"] } },
@@ -502,10 +432,6 @@ const TOOLS = [
       required: ["expectedRevision", "patch"],
     },
   },
-  { name: "memory_links", description: "双向链接·单节点出入边（superseded_by/supersedes/ref/referenced_by）；只读，无副作用", inputSchema: { type: "object", properties: { id: { type: "string", description: "记忆纸条 id（支持短 id 如 20260811-0007 或绝对路径，短 id 自动解析）" } }, required: ["id"] } },
-  { name: "memory_refs", description: "双向链接·反向反查（谁取代了本节点 referenced_by）；只读，无副作用", inputSchema: { type: "object", properties: { id: { type: "string", description: "记忆纸条 id（支持短 id，自动解析）" } }, required: ["id"] } },
-  { name: "memory_lineage", description: "双向链接·决策演变全链路（沿 supersede 展开，最新→最旧）；只读，无副作用", inputSchema: { type: "object", properties: { id: { type: "string", description: "记忆纸条 id（支持短 id，自动解析）" } }, required: ["id"] } },
-  { name: "memory_graph", description: "双向链接·按实体（ref 值子串）反查相关纸条；只读，无副作用", inputSchema: { type: "object", properties: { entity: { type: "string", description: "实体关键字，如 <USER> 或 2026-08-13-007" } }, required: ["entity"] } },
 ];
 
 function text(t, isError = false) {
@@ -591,10 +517,6 @@ function handle(method, params, id) {
         else if (name === "get_current_state") result = getCurrentState();
         else if (name === "get_recovery_context") result = getRecoveryContext();
         else if (name === "update_current_state") result = updateCurrentStateTool(args);
-        else if (name === "memory_links") result = memoryLinks(args);
-        else if (name === "memory_refs") result = memoryRefs(args);
-        else if (name === "memory_lineage") result = memoryLineage(args);
-        else if (name === "memory_graph") result = memoryGraph(args);
         else result = text(`未知工具 ${name}`, true);
         return { jsonrpc: "2.0", id, result };
       }

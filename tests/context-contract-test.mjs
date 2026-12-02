@@ -30,7 +30,7 @@ function ok(name, cond, detail) {
 
 for (const d of ["memories", "daily", "backup", "core", ".context", ".flags", "eval", "lib"]) mkdirSync(join(ROOT, d), { recursive: true });
 const ENGINE_FILES = [
-  "memory-cli.js", "memory-retrieval.js", "validate.js", "link-graph.js", "skills-sync.js",
+  "memory-cli.js", "memory-retrieval.js", "validate.js", "skills-sync.js",
   "current-state.js", "update-snapshot.js", "resume-context.js", "context-lint.cjs", "package.json",
   "reply-policy.json", "inject.config.json",
   "lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/state-render.js", "lib/context-contract.cjs",

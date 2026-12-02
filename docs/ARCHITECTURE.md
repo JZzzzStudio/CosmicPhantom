@@ -75,7 +75,6 @@ current-state.json ← 接力状态（revision 防覆盖）
 | `memory-cli.js` | 兼容命令、默认搜索和三域审阅 | 输出 JSON 到 stdout；默认读取项目域工作区记忆和偏好域全局记忆 |
 | `memory-domains.js` | 三域候选生命周期、显式域检索和纠错版本 | 事件提纯仅创建待审候选；归类、确认和纠错要求 `--user-confirmed --actor` |
 | `embed.js` | onnxruntime + BGE 向量 | 模型/运行时缺失 → `null`，调用方降级 |
-| `link-graph.js` | `superseded_by` / `ref` 图 | 只读查询 + 重建，不发明关系 |
 | `resources/mcp-server/index.js` | 12 个 MCP 工具 | 所有写操作转发 CLI，不重复实现校验 |
 | `<host>-adapter.js` | 一类 JSONL 或 transcript 会话源 → events | 适配器必须保留来源实例、记录 ID 和 revision；内容哈希不能单独充当身份 |
 | `cp-autopilot`（hook） | 每轮 auto-ingest + 回复质检 + 提醒注入 | fail-open，绝不阻塞会话 |

@@ -9,7 +9,7 @@ const NODE = process.execPath;
 const SB = fs.mkdtempSync(path.join(os.tmpdir(), "cp-candidate-migration-"));
 const ROOT = path.join(SB, "root");
 for (const dir of ["memories", "candidates", "daily", "lib"]) fs.mkdirSync(path.join(ROOT, dir), { recursive: true });
-for (const file of ["memory-cli.js", "memory-retrieval.js", "validate.js", "candidates.js", "package.json", "link-graph.js", "skills-sync.js", "current-state.js"]) {
+for (const file of ["memory-cli.js", "memory-retrieval.js", "validate.js", "candidates.js", "package.json", "skills-sync.js", "current-state.js"]) {
   fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 }
 for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/state-render.js", "lib/context-contract.cjs"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));

@@ -13,7 +13,7 @@ const ROOT = path.join(SB, "root");
 for (const dir of ["memories", "candidates", "daily", "backup", "lib"]) fs.mkdirSync(path.join(ROOT, dir), { recursive: true });
 for (const file of [
   "memory-cli.js", "memory-domains.js", "memory-retrieval.js", "validate.js", "candidates.js", "package.json",
-  "link-graph.js", "skills-sync.js", "inject.js", "identity-card.js", "inject-config.js", "inject.config.json",
+  "skills-sync.js", "inject.js", "identity-card.js", "inject-config.js", "inject.config.json",
   "current-state.js", "reply-policy.json", "resume-context.js",
 ]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 fs.writeFileSync(path.join(ROOT, "current-state.json"), JSON.stringify({
