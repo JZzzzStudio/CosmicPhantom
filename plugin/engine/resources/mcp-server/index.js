@@ -371,7 +371,8 @@ function verifyMemory() {
 }
 
 function getCurrentState() {
-  return text(JSON.stringify(loadCurrentState(ROOT), null, 2));
+  const projectId = PROJECT_BINDING?.bound ? PROJECT_BINDING.project.id : undefined;
+  return text(JSON.stringify(loadCurrentState(ROOT, { projectId }), null, 2));
 }
 
 function getRecoveryContext() {
@@ -385,7 +386,9 @@ function updateCurrentStateTool(params) {
   if (!Number.isInteger(params.expectedRevision) || params.expectedRevision < 0) return text("expectedRevision 必须是非负整数", true);
   if (!params.patch || typeof params.patch !== "object" || Array.isArray(params.patch)) return text("patch 必须是对象", true);
   try {
+    const projectId = PROJECT_BINDING?.bound ? PROJECT_BINDING.project.id : undefined;
     const state = updateCurrentState(ROOT, params.patch, {
+      projectId,
       expectedRevision: params.expectedRevision,
       actor: params.actor || "mcp-agent",
       source: params.source || "MCP explicit update",
@@ -526,16 +529,17 @@ function buildInstructions() {
   try {
     // P3-02（2026-12-01）：走 loadCurrentState，与快照/recall 同一权威读法。
     //   原先直接 JSON.parse 绕过校验，非法状态会被原样注入每次会话的系统提示。
-    const st = loadCurrentState(ROOT);
-    if (!existsSync(join(ROOT, "current-state.json"))) {
+    const projectId = PROJECT_BINDING?.bound ? PROJECT_BINDING.project.id : undefined;
+    const st = loadCurrentState(ROOT, { projectId });
+    if (st.present === false) {
       // 缺文件与"读到一份空状态"是两件事：前者必须显式报失败，不能伪装成 revision 0 的正常接力。
-      parts.push("接力状态读取失败: current-state.json 不存在（新实例尚未建立状态）");
+      parts.push("接力状态读取失败: 实例尚未建立状态文件");
     } else if (st.invalid) {
       parts.push(`接力状态非法，已拒绝注入: ${st.invalid.join("; ").slice(0, 160)}`);
-    } else if (st.revision === 0 && !st.objective && !st.summary) {
-      parts.push("接力状态尚未建立（revision 0）");
     } else {
-      parts.push(`【宇宙幻影接力状态 revision ${st.revision}】`);
+      parts.push(st.revision === 0 && !st.objective && !st.summary
+        ? "接力状态尚未建立（revision 0）"
+        : `【宇宙幻影接力状态 revision ${st.revision}】`);
       // 2026-12-02：改走唯一渲染器，取消“只取 2 条”与“决定塞入常驻”。
       const block = renderStateBlock(st, { quota: 700, sections: ["nextActions", "blockers", "completed"], freshness: true, root: ROOT, project: PROJECT_BINDING || { bound: false } });
       if (block.text) parts.push(block.text);

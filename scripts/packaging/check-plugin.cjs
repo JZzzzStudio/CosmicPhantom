@@ -25,9 +25,11 @@ if (manifest) {
     else if (!fs.existsSync(path.join(root, adapter.manifest))) errors.push(`适配器清单不存在: ${adapter.manifest}`);
   }
 }
-const FORBIDDEN_DIR = /^(memories|candidates|daily|distilled|domains|backup|logs|embedding-db|cursors|\.flags)$/i;
+const FORBIDDEN_DIR = /^(memories|candidates|daily|distilled|domains|backup|logs|embedding-db|cursors|\.flags|projects|state-timestamps)$/i;
 const FORBIDDEN_FILE = /(^|\/)(events\.db(-wal|-shm)?|[^/]*\.(db|sqlite|sqlite3|wal|shm)|[^/]*\.lock|hook-errors\.log|failopen-stats\.json|host-checks\.json|sources\.json|current-state\.json|state-timestamps\.json|state-poll\.json|resume-manifest\.json|hosts\.json|change-log\.jsonl|change-baseline\.json|coverage-history\.json|event-index\.json|links\.json|processed\.json|project-root\.json|state-db-path\.txt|WHERE\.txt|\.hostb-cursor\.json|\.env(\.[^/]*)?|[^/]*cursor[^/]*)$/i;
 const FORBIDDEN_NAME_WORD = /(^|[-_.])(credentials?|secrets?|tokens?)([-_.]|$)/i;
+// 实例数据目录内的文件路径（目录名检查之外再拦一次，防绕过目录 prune）。
+const FORBIDDEN_INSTANCE_PATH = /(?:^|\/)(projects|state-timestamps)\//i;
 const BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|onnx|bin|node|wasm|zip|gz|tar|pdf|mp3|mp4|woff2?|ttf|asar)$/i;
 const CREDENTIAL_LITERAL = /(?:api[_-]?key|apikey|secret|password|passwd|access[_-]?token|auth[_-]?token|token)\s*[:=]\s*["']([^"'\n]{8,})["']/gi;
 const PLACEHOLDER_VALUE = /^(?:<|\$\{|%|\{\{|x{4,}|\*{4,}|YOUR|REPLACE|EXAMPLE|placeholder|changeme|test|dummy|sample)/i;
@@ -74,7 +76,7 @@ for (const file of files.filter((item) => /\.(?:cjs|js|mjs)$/.test(item))) {
 }
 for (const file of files) {
   const base = path.basename(file);
-  if (FORBIDDEN_FILE.test(file) || FORBIDDEN_NAME_WORD.test(base)) {
+  if (FORBIDDEN_FILE.test(file) || FORBIDDEN_INSTANCE_PATH.test(file) || FORBIDDEN_NAME_WORD.test(base)) {
     errors.push(`禁止打包实例数据/私有文件: ${file}`);
     continue;
   }

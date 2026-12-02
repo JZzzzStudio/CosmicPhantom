@@ -85,7 +85,7 @@ export function backupInstance(root, options = {}) {
       copied.push(fileRecord(source, file));
     }
   }
-  for (const name of ["events.db", "events.db-wal", "events.db-shm", "inject.config.json", "current-state.json"]) {
+  for (const name of ["events.db", "events.db-wal", "events.db-shm", "inject.config.json", "current-state.json", "projects", "state-timestamps"]) {
     const from = join(source, name);
     if (!existsSync(from)) continue;
     const to = join(target, name);

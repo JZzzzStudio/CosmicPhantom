@@ -43,6 +43,8 @@ function checkpointWal(dbPath) {
 const DATA_ITEMS = [
   "events.db",   // 真源逐字事件库（2026-11-19 用户决定纳入接管：它是唯一无法重建的东西）
   'memories', 'candidates', 'daily', 'distilled', 'pro', '.context', 'work', 'views',
+  // 2026-12-02（P4）：项目身份与按项目分片的状态；漏了它们 = 换机后项目状态丢失。
+  'projects', 'state-timestamps',
   'AGENTS.md', 'MEMORY.md', 'current-state.json', 'state-timestamps.json', 'resume-manifest.json',
   'hosts.json', 'change-log.jsonl', 'change-baseline.json', 'coverage-history.json',
   'failopen-stats.json',   // fail-open 计数（2026-11-19）：换机保留才有跨机对比基线

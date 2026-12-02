@@ -85,7 +85,8 @@ function profileBlock(root, quota = 400) {
 export function buildIdentityCard(root, options = {}) {
   const config = loadInjectConfig(root);
   const budget = Number(options.maxBytes || config.identityCardBytes);
-  const state = loadCurrentState(root);
+  const projectId = options.project?.bound ? options.project.project.id : undefined;
+  const state = loadCurrentState(root, { projectId });
   const errors = [];
   const head = `<identity-card source="cosmic-phantom" state-revision="${state.revision}">\n`;
   const tail = "\n</identity-card>\n";

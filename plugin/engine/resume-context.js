@@ -226,7 +226,8 @@ function renderPolicy(policy) {
 export function renderRecoveryReport(root, maxBytes = DEFAULT_BYTES, options = {}) {
   const policy = loadPolicy(root);
   const manifest = inspectManifest(root);
-  const state = loadCurrentState(root);
+  const projectId = options.project?.bound ? options.project.project.id : undefined;
+  const state = loadCurrentState(root, { projectId });
   const includePolicy = options.includePolicy !== false;
   const policyBlock = includePolicy ? (policy.error ? `【回复门禁不可用】${xml(policy.error)}` : renderPolicy(policy)) : "";
   const head = `<context-recovery source="cosmic-phantom" policy-revision="${xml(policy.revision || "?")}" state-revision="${xml(state.revision)}" source-status="${xml(manifest.status)}">\n`;

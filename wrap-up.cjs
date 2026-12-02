@@ -27,6 +27,8 @@ const ROOT = arg("--root") || join(homedir(), ".cosmic-phantom");
 const NODE = process.env.CP_NODE || (existsSync(join(ROOT, "tools", "node", "node.exe")) ? join(ROOT, "tools", "node", "node.exe") : process.execPath);
 const ACTOR = arg("--actor") || process.env.CP_ACTOR || "agent";
 const PATCH_FILE = arg("--patch-file");
+// 2026-12-02（P4）：状态按项目分片后，收尾写状态必须显式指定项目；未传则保持旧单文件行为。
+const PROJECT = arg("--project") || process.env.CP_PROJECT_ID || null;
 const SKIP_STATE = process.argv.includes("--skip-state");
 const cli = ["--experimental-sqlite"];
 
@@ -75,7 +77,8 @@ if (SKIP_STATE) {
   // P3-02（2026-12-01）：revision 改由权威读法 current-state.js show 取得。
   //   原先直接 readFileSync+JSON.parse 且不在 try 内：新实例没有 current-state.json 时
   //   收尾抛 ENOENT 裸栈，而不是可读的 ❌ 步骤失败；非法状态也照样被当成有效 revision 用。
-  const shown = spawnSync(NODE, [...cli, join(ROOT, "current-state.js"), "show", "--root", ROOT], { encoding: "utf8", timeout: 30000 });
+  const projectArgs = PROJECT ? ["--project", PROJECT] : [];
+  const shown = spawnSync(NODE, [...cli, join(ROOT, "current-state.js"), "show", "--root", ROOT, ...projectArgs], { encoding: "utf8", timeout: 30000 });
   let cur = null; try { cur = JSON.parse((shown.stdout || "").trim()); } catch {}
   if (!cur || shown.status !== 0) {
     console.log(`❌ 3/7 current-state update — 读不到当前状态(${(shown.stderr || shown.stdout || "无输出").trim().slice(0, 160)})`);
@@ -87,7 +90,7 @@ if (SKIP_STATE) {
   }
   const pf = join(ROOT, ".wrapup-patch.tmp");
   require("node:fs").writeFileSync(pf, JSON.stringify(patch), "utf8");
-  const r = spawnSync(NODE, [...cli, join(ROOT, "current-state.js"), "update", "--expected-revision", String(cur.revision), "--actor", ACTOR, "--root", ROOT], { encoding: "utf8", timeout: 30000, input: JSON.stringify(patch) });
+  const r = spawnSync(NODE, [...cli, join(ROOT, "current-state.js"), "update", "--expected-revision", String(cur.revision), "--actor", ACTOR, "--root", ROOT, ...projectArgs], { encoding: "utf8", timeout: 30000, input: JSON.stringify(patch) });
   let out = null; try { out = JSON.parse((r.stdout || "").trim()); } catch {}
   const err = out?.error || (r.status !== 0 ? (r.stderr || "unknown").slice(0, 300) : null);
   if (err) { console.log(`❌ 3/7 current-state update — ${err}`); require("node:fs").rmSync(pf, { force: true }); process.exit(1); }

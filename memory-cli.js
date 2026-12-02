@@ -51,6 +51,7 @@ import { summarize as failopenSummarize, FAILOPEN_THRESHOLDS } from "./lib/failo
 import { loadCurrentState } from "./current-state.js";
 import { renderStateBlock } from "./lib/state-render.js";
 import { listProjects, projectFromArgs, registerProject, resolveProject } from "./lib/project.js";
+import { migrateStateToProject, rollbackStateMigration } from "./current-state.js";
 import { staleStateItems, untrackedStateItems } from "./lib/state-contract.js";
 // CONTEXT 判据叶子是 CJS（消费者跨 CJS/ESM），默认导入再解构，不依赖具名导出探测。
 import contextContract from "./lib/context-contract.cjs";
@@ -778,6 +779,16 @@ function cmdProject() {
       const project = registerProject(ROOT, { id: get("--id") || args[2], name: get("--name"), root: get("--root-path") });
       return out({ ok: true, project, note: "只登记身份，不创建状态文件；状态按项目分片另行迁移" });
     }
+    if (action === "migrate") {
+      const id = get("--id") || args[2];
+      if (!id) return out({ ok: false, code: "PROJECT_ID_REQUIRED", error: "用法: project migrate --id <id>" });
+      return out(migrateStateToProject(ROOT, id));
+    }
+    if (action === "rollback") {
+      const id = get("--id") || args[2];
+      if (!id) return out({ ok: false, code: "PROJECT_ID_REQUIRED", error: "用法: project rollback --id <id>" });
+      return out(rollbackStateMigration(ROOT, id));
+    }
     if (action === "use") {
       const id = get("--id") || args[2];
       if (!id) return out({ ok: false, code: "PROJECT_ID_REQUIRED", error: "用法: project use --id <id>" });
@@ -794,6 +805,7 @@ function cmdProject() {
 
 function cmdCurrent(sub, commandArgs) {
   const currentArgs = [join(ENGINE_ROOT, "current-state.js"), sub || "show", ...commandArgs];
+  if (get("--project") !== undefined) currentArgs.push("--project", get("--project"));
   if (ROOT !== join(homedir(), ".cosmic-phantom")) currentArgs.push("--root", ROOT);
   const child = spawnSync(NODE_BIN, currentArgs, { encoding: "utf8", timeout: 30000, input: sub === "update" && !commandArgs.includes("--file") ? readFileSync(0, "utf8") : undefined });
   process.stdout.write(child.stdout || "");
@@ -2715,7 +2727,7 @@ async function cmdRecall(query, days = 3, bytes = 3000) {
     if (Array.isArray(p.forbidden) && p.forbidden.length) parts.push(`禁用词: ${p.forbidden.join(" / ")}`);
   } catch { parts.push("门禁（读取失败）"); }
   try {
-    const st = loadCurrentState(ROOT);
+    const st = loadCurrentState(ROOT, { projectId: projectBinding?.bound ? projectBinding.project.id : undefined });
     if (st.invalid) {
       parts.push(`## 当前状态（非法，已拒绝注入）：${st.invalid.join("; ").slice(0, 160)}`);
     } else {

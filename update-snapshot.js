@@ -31,15 +31,15 @@ function buildSnapshot(projectBinding) {
   //   被原样写成 5056B 快照注入宿主层，而 loadCurrentState 早已判定它 invalid。
   //   快照是每个会话的固定注入成本，非法内容必须显式拒注入，不能静默放行。
   try {
-    const st = loadCurrentState(ROOT);
+    const projectId = projectBinding?.bound ? projectBinding.project.id : undefined;
+    const st = loadCurrentState(ROOT, { projectId });
     if (st.invalid) {
       parts.push(`- 状态非法，已拒绝注入：${st.invalid.join("; ").slice(0, 200)}（修 current-state.json 后重跑收尾）`);
-    } else if (st.revision === 0 && !st.objective && !st.summary) {
-      parts.push("- 状态尚未建立（revision 0）");
     } else {
       // 2026-12-02：快照改走唯一渲染器。原实现只写 revision/目标/下一步≤2/决策≤2，
       //   丢掉 summary、completed、blockers、verification；而快照正是新会话开场必读的那一段。
-      parts.push(`- 接力状态（revision ${st.revision}）:`);
+      const empty = st.revision === 0 && !st.objective && !st.summary;
+      parts.push(empty ? "- 状态尚未建立（revision 0）:" : `- 接力状态（revision ${st.revision}）:`);
       const block = renderStateBlock(st, { quota: 1400, sections: "all", freshness: true, root: ROOT, project: projectBinding });
       for (const line of block.text.split("\n")) if (line) parts.push(`  ${line}`);
     }
