@@ -33,7 +33,7 @@ const ENGINE_FILES = [
   "memory-cli.js", "memory-retrieval.js", "validate.js", "link-graph.js", "skills-sync.js",
   "current-state.js", "update-snapshot.js", "resume-context.js", "context-lint.cjs", "package.json",
   "reply-policy.json", "inject.config.json",
-  "lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/context-contract.cjs",
+  "lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/state-render.js", "lib/context-contract.cjs",
 ];
 for (const f of ENGINE_FILES) {
   const dst = join(ENGINE, f);

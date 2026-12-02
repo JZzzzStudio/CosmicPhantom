@@ -25,6 +25,7 @@ for (const f of ["resume-context.js", "current-state.js", "reply-policy.json", "
 fs.mkdirSync(path.join(SB, "lib"), { recursive: true });
 copy("lib/text-budget.js");
 copy("lib/state-contract.js");
+copy("lib/state-render.js");
 writePublicState(SB);
 writePublicMemory(SB);
 writePublicContext(SB);

@@ -49,6 +49,7 @@ import { summarize as failopenSummarize, FAILOPEN_THRESHOLDS } from "./lib/failo
 // P3-02（2026-12-01）：状态读法与 TTL 判据收敛到唯一真源。
 //   此前 verify/recall 各自 JSON.parse 绕过校验，且 TTL 键公式与写入侧各存一份（口径分叉即静默全绿）。
 import { loadCurrentState } from "./current-state.js";
+import { renderStateBlock } from "./lib/state-render.js";
 import { staleStateItems, untrackedStateItems } from "./lib/state-contract.js";
 // CONTEXT 判据叶子是 CJS（消费者跨 CJS/ESM），默认导入再解构，不依赖具名导出探测。
 import contextContract from "./lib/context-contract.cjs";
@@ -2684,10 +2685,9 @@ async function cmdRecall(query, days = 3, bytes = 3000) {  const parts = [];
       parts.push(`## 当前状态（非法，已拒绝注入）：${st.invalid.join("; ").slice(0, 160)}`);
     } else {
       parts.push(`## 当前状态（revision ${st.revision}）`);
-      if (st.objective) parts.push(`objective: ${st.objective}`);
-      if (st.summary) parts.push(`summary: ${st.summary}`);
-      if (Array.isArray(st.nextActions) && st.nextActions.length) parts.push(`nextActions: ${st.nextActions.map((x, i) => `${i + 1}.${x}`).join(" ")}`);
-      if (Array.isArray(st.blockers) && st.blockers.length) parts.push(`blockers: ${st.blockers.join(" / ")}`);
+      // 2026-12-02：改走唯一渲染器，不再自行拼接字段（原先丢 completed/decisions 等且无省略说明）。
+      const block = renderStateBlock(st, { quota: 1200, sections: ["nextActions", "blockers", "completed"] });
+      if (block.text) parts.push(block.text);
     }
   } catch { parts.push("## 当前状态（读取失败）"); }
   // 领域术语索引（读侧注入 2026-08-17）：新会话跑 recall 自动带 CONTEXT 术语名清单，

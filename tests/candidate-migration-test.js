@@ -12,7 +12,7 @@ for (const dir of ["memories", "candidates", "daily", "lib"]) fs.mkdirSync(path.
 for (const file of ["memory-cli.js", "memory-retrieval.js", "validate.js", "candidates.js", "package.json", "link-graph.js", "skills-sync.js", "current-state.js"]) {
   fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 }
-for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/context-contract.cjs"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
+for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/state-render.js", "lib/context-contract.cjs"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 
 const legacyId = "20260810-0001";
 const legacyBody = "LEGACY_PENDING_card_should_become_candidate_only";

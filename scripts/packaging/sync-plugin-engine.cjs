@@ -13,7 +13,7 @@ const files = [
   "memory-domains.js", "memory-migrate.js", "memory-retrieval.js", "privacy-probe.js", "reply-check.js", "resume-context.js", "session-adapter.js",
   "skills-sync.js", "tag-normalize.js", "topic-tree.js", "validate.js",
 ];
-const dirs = ["lib/binary-vec.js", "lib/context-contract.cjs", "lib/failopen.js", "lib/instance-auth.js", "lib/memory-feedback.js", "lib/source-visibility.js", "lib/state-contract.js", "lib/sync-check.js", "lib/text-budget.js", "lib/verify-absorbed.js", "resources/mcp-server/index.js"];
+const dirs = ["lib/binary-vec.js", "lib/context-contract.cjs", "lib/failopen.js", "lib/instance-auth.js", "lib/memory-feedback.js", "lib/source-visibility.js", "lib/state-contract.js", "lib/state-render.js", "lib/sync-check.js", "lib/text-budget.js", "lib/verify-absorbed.js", "resources/mcp-server/index.js"];
 for (const relative of [...files, ...dirs]) {
   const source = path.join(root, relative);
   const destination = path.join(target, relative);

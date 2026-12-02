@@ -15,7 +15,7 @@ for (const file of [
   "validate.js", "candidates.js", "package.json", "link-graph.js", "skills-sync.js", "inject.js",
   "identity-card.js", "inject-config.js", "inject.config.json", "current-state.js", "reply-policy.json", "resume-context.js",
 ]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
-for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/context-contract.cjs"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
+for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/state-render.js", "lib/context-contract.cjs"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 fs.writeFileSync(path.join(ROOT, "current-state.json"), JSON.stringify({
   schemaVersion: 1, revision: 1, updatedAt: "2026-01-01T00:00:00.000Z", updatedBy: "public-test",
   source: "synthetic fixture", status: "active", objective: "verify migration tooling", summary: "synthetic",

@@ -34,6 +34,7 @@ import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loadCurrentState, updateCurrentState } from "../../current-state.js";
+import { renderStateBlock } from "../../lib/state-render.js";
 let domainStore = null;
 try { domainStore = await import("../../memory-domains.js"); } catch {}
 
@@ -529,10 +530,9 @@ function buildInstructions() {
       parts.push("接力状态尚未建立（revision 0）");
     } else {
       parts.push(`【宇宙幻影接力状态 revision ${st.revision}】`);
-      if (st.objective) parts.push(`目标: ${st.objective}`);
-      if (st.summary) parts.push(`现状: ${st.summary}`);
-      if (Array.isArray(st.nextActions) && st.nextActions.length) parts.push(`下一步: ${st.nextActions.slice(0, 2).join(" / ")}`);
-      if (Array.isArray(st.decisions) && st.decisions.length) parts.push(`最近决策: ${st.decisions.slice(-2).join(" / ")}`);
+      // 2026-12-02：改走唯一渲染器，取消“只取 2 条”与“决定塞入常驻”。
+      const block = renderStateBlock(st, { quota: 700, sections: ["nextActions", "blockers", "completed"] });
+      if (block.text) parts.push(block.text);
     }
   } catch (error) {
     parts.push(`接力状态读取失败: ${String(error.message || error).slice(0, 160)}`);

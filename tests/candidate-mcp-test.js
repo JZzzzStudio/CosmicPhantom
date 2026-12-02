@@ -22,7 +22,7 @@ for (const file of engineFiles) {
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   fs.copyFileSync(src, dst);
 }
-for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/state-contract.js", "lib/text-budget.js", "lib/context-contract.cjs"]) {
+for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/state-contract.js", "lib/state-render.js", "lib/text-budget.js", "lib/context-contract.cjs"]) {
   fs.mkdirSync(path.dirname(path.join(ENGINE, file)), { recursive: true });
   fs.copyFileSync(path.join(REAL, file), path.join(ENGINE, file));
 }

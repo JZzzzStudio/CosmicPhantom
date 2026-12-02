@@ -28,7 +28,7 @@ try {
   fs.mkdirSync(path.join(TMP, "memories"), { recursive: true });
   fs.writeFileSync(path.join(TMP, "memories", "2026-10.md"), "---\nid: 20261028-0001\ncreated: 2026-10-28T10:00:00+08:00\nstatus: 🟢当前\ntags: [测试]\ntitle: 证据停测试\n---\n独特词A：用于证据停测试的卡片。\n", "utf8");
   fs.mkdirSync(path.join(TMP, "lib"), { recursive: true });
-  for (const f of ["memory-cli.js", "memory-retrieval.js", "link-graph.js", "skills-sync.js", "lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "current-state.js", "lib/state-contract.js", "lib/context-contract.cjs"]) fs.copyFileSync(path.join(REAL, f), path.join(TMP, f));
+  for (const f of ["memory-cli.js", "memory-retrieval.js", "link-graph.js", "skills-sync.js", "lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "current-state.js", "lib/state-contract.js", "lib/state-render.js", "lib/context-contract.cjs"]) fs.copyFileSync(path.join(REAL, f), path.join(TMP, f));
   fs.writeFileSync(path.join(TMP, "package.json"), JSON.stringify({ name: "cp-evidence-stop", type: "module", private: true }), "utf8");
 
   let r = run(["search", "独特词A", "--top", "1", "--bm25-only"]);

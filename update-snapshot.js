@@ -15,6 +15,7 @@ import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { loadCurrentState } from "./current-state.js";
+import { renderStateBlock } from "./lib/state-render.js";
 
 const ROOT = process.argv.includes("--root") ? process.argv[process.argv.indexOf("--root") + 1] : join(homedir(), ".cosmic-phantom");
 const AGENTS_FILE = join(ROOT, "AGENTS.md");
@@ -35,10 +36,11 @@ function buildSnapshot() {
     } else if (st.revision === 0 && !st.objective && !st.summary) {
       parts.push("- 状态尚未建立（revision 0）");
     } else {
-      parts.push(`- revision ${st.revision}（${(st.updatedAt || "").slice(0, 10)}）`);
-      if (st.objective) parts.push(`- 当前目标：${st.objective}`);
-      if (Array.isArray(st.nextActions) && st.nextActions.length) parts.push(`- 下一步：${st.nextActions.slice(0, 2).join(" / ")}`);
-      if (Array.isArray(st.decisions) && st.decisions.length) parts.push(`- 最近决策：${st.decisions.slice(-2).join(" / ")}`);
+      // 2026-12-02：快照改走唯一渲染器。原实现只写 revision/目标/下一步≤2/决策≤2，
+      //   丢掉 summary、completed、blockers、verification；而快照正是新会话开场必读的那一段。
+      parts.push(`- 接力状态（revision ${st.revision}）:`);
+      const block = renderStateBlock(st, { quota: 1400, sections: "all" });
+      for (const line of block.text.split("\n")) if (line) parts.push(`  ${line}`);
     }
   } catch (e) { parts.push(`- 状态读取失败：${e.message}`); }
   try {

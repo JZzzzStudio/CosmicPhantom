@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { listMemoryEntries, visibleLegacyEntries } from "./memory-retrieval.js";
 import { join } from "node:path";
 import { loadCurrentState } from "./current-state.js";
+import { renderStateBlock } from "./lib/state-render.js";
 import { loadInjectConfig } from "./inject-config.js";
 
 function escapeXml(value) {
@@ -35,46 +36,8 @@ function renderList(label, values, maxItems) {
 
 // 状态段按优先级截断：下一步 > 阻塞 > 决定；summary 最后裁。
 // 字段内按条保留：nextActions 第一条永远优先装入（F3 截断语义）。
-function buildStateText(state, quota = 660) {
-  // 2026-08-12：预算 3000 后 objective 截断上限放宽 70→300B（600B 配额下全量装入；nextActions 第一条仍优先）
-  // 2026-08-17：提预算后字段上限同步放宽（消除 stateTruncated）
-  // 2026-09-01 澄清：预算唯一真源 = inject.config.json identityCardBytes（当前 6000，历史注释里的 3000/4500 已过时）；字段上限随预算动态缩放（下方 flexible 配额）
-  const head = [
-    state.objective ? `目标: ${truncateUtf8(escapeXml(state.objective), 400)}` : "",
-  ].join("\n");
-  const groups = [
-    { key: "nextActions", label: "下一步", values: Array.isArray(state.nextActions) ? state.nextActions.slice(0, 4) : [] },
-    { key: "blockers", label: "阻塞", values: Array.isArray(state.blockers) ? state.blockers.slice(0, 3) : [] },
-    { key: "decisions", label: "决定", values: Array.isArray(state.decisions) ? state.decisions.slice(0, 2) : [] },
-  ];
-  const summary = state.summary ? `当前状态: ${truncateUtf8(escapeXml(state.summary), 260)}` : "";
-  let text = head;
-  const dropped = [];
-  const keptKeys = [];
-  for (const group of groups) {
-    if (!group.values.length) continue;
-    const keptValues = [];
-    for (const value of group.values) {
-      const candidate = `${group.label}:\n${[...keptValues, value].map(item => `- ${escapeXml(item)}`).join("\n")}`;
-      if (Buffer.byteLength(`${text}\n${candidate}`) <= quota) keptValues.push(value);
-      else break;
-    }
-    if (keptValues.length) {
-      text += `\n${group.label}:\n${keptValues.map(item => `- ${escapeXml(item)}`).join("\n")}`;
-      keptKeys.push(group.key);
-      if (keptValues.length < group.values.length) dropped.push(group.key);
-    } else {
-      dropped.push(group.key);
-    }
-  }
-  if (summary && Buffer.byteLength(`${text}\n${summary}`) <= quota) text += `\n${summary}`;
-  if (Buffer.byteLength(text) > quota) text = truncateUtf8(text, quota);
-  return {
-    text,
-    keptKeys,
-    dropped,
-  };
-}
+// 2026-12-02：状态块改由 lib/state-render.js 统一渲染。
+//   原实现固定取 nextActions≤4 / blockers≤3 / decisions≤2，预算充足也在丢，且丢弃信息不外传。
 
 // 默认身份卡只读取人工维护的画像、结构化接力状态和已确认活跃卡。
 // daily 是原始/派生证据层，不能因为“最近”就绕过候选确认门进入默认上下文。
@@ -140,16 +103,20 @@ export function buildIdentityCard(root, options = {}) {
     const quotas = {};
     for (const [key, value] of Object.entries(flexible)) quotas[key] = Math.floor(value * scale);
     const profile = profileBlock(root, quotas.profile);
-    const stateBuild = buildStateText(state, quotas.state);
+    const stateBlock = renderStateBlock(state, {
+      quota: quotas.state,
+      sections: ["nextActions", "blockers", "completed", "decisions"],
+      escape: escapeXml,
+    });
     const active = truncateUtf8(activeMemory, quotas.active);
     const body = [
       profile ? `用户画像:\n${profile}` : "",
       policy,
-      stateBuild.text,
+      stateBlock.text,
       obligation,
       active ? `已确认活跃记忆:\n${active}` : "",
     ].filter(Boolean).join("\n\n");
-    return { body, stateBuild };
+    return { body, stateBlock };
   };
 
   let low = 0, high = 1, selected = buildBody(0);
@@ -164,7 +131,7 @@ export function buildIdentityCard(root, options = {}) {
     if (Buffer.byteLength(candidate.body) <= available) { low = middle; selected = candidate; }
     else high = middle;
   }
-  let { body, stateBuild } = selected;
+  let { body, stateBlock } = selected;
   if (Buffer.byteLength(policy) > available) {
     errors.push("<!-- identity-card-error: reply policy exceeds identity card budget -->");
     body = truncateUtf8(policy, available);
@@ -176,7 +143,8 @@ export function buildIdentityCard(root, options = {}) {
     budget,
     bytes: Buffer.byteLength(head + body + tail),
     truncated: Buffer.byteLength(body) > available,
-    stateTruncated: stateBuild.dropped.length > 0,
+    stateTruncated: stateBlock.omitted.length > 0,
+    stateOmitted: stateBlock.omitted,
     errors,
   };
 }

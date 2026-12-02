@@ -127,6 +127,11 @@ function main() {
       if (result.domain_fallback) process.stderr.write(`⚠️ 三域检索已回退到旧记忆（${result.domain_fallback.reason}）\n`);
       const card = buildIdentityCard(ROOT, identityOptions);
       const recovery = renderRecovery(ROOT, config.recoveryBytes);
+      // 2026-12-02：省略必须外报。原先丢弃项算完即弃，调用方无从知道少了什么。
+      if (Array.isArray(card.stateOmitted) && card.stateOmitted.length) {
+        const detail = card.stateOmitted.map(item => `${item.label} ${item.count} 条`).join(" / ");
+        process.stderr.write(`⚠️ 注入省略：${detail}；展开：memory-cli.js current show\n`);
+      }
       const items = result.results.map(item => ({ status: item.status, title: item.title, path: item.path, snippet: item.snippet, domain: item.meta?.lane === "domain" ? item.meta.domain : undefined }));
       const memoryBlock = INJECT_BLOCK(items, buildMeta(), config.memoryBytes);
       const lensBlock = lens

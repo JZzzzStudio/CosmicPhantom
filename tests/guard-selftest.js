@@ -21,7 +21,7 @@ const ROOT = path.join(SB, "root");
 let pass = 0, fail = 0;
 const cleanups = [];
 for (const dir of ["memories", "daily", "backup", "core", ".context", ".flags", "eval", "lib", "tools/node"]) fs.mkdirSync(path.join(ROOT, dir), { recursive: true });
-for (const file of ["memory-cli.js", "memory-retrieval.js", "validate.js", "link-graph.js", "skills-sync.js", "current-state.js", "resume-context.js", "reply-policy.json", "inject.config.json", "package.json", "lib/failopen.js", "lib/source-visibility.js", "lib/state-contract.js", "lib/text-budget.js", "lib/context-contract.cjs"]) {
+for (const file of ["memory-cli.js", "memory-retrieval.js", "validate.js", "link-graph.js", "skills-sync.js", "current-state.js", "resume-context.js", "reply-policy.json", "inject.config.json", "package.json", "lib/failopen.js", "lib/source-visibility.js", "lib/state-contract.js", "lib/state-render.js", "lib/text-budget.js", "lib/context-contract.cjs"]) {
   const target = path.join(ROOT, file);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.copyFileSync(path.join(REAL, file), target);

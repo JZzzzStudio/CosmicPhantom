@@ -10,13 +10,16 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { STATE_TTL_DAYS, stateItemKey } from "./lib/state-contract.js";
+import { renderStateBlock } from "./lib/state-render.js";
 
 export const STATE_FILE = "current-state.json";
 export const STATUS_VALUES = ["active", "blocked", "paused", "completed"];
 const ARRAY_FIELDS = ["completed", "nextActions", "blockers", "decisions", "workingFiles", "verification"];
 const STRING_FIELDS = ["status", "objective", "summary"];
 const MAX_STRING = 4000;
-const MAX_ITEMS = 50;
+// 文件安全上限，不是内容规则（2026-12-02）：待办/阻塞的“条数上限”属于编辑决策，已移除；
+//   这里只防止异常调用把状态文件写成不可读的巨型数组。
+const MAX_ITEMS = 500;
 // 内容纪律(2026-08-17 定,2026-08-29 实装字节级硬校验;2026-09-09 summary 改字符制 ≤100 字):防注入膨胀。
 //   只校验 patch 传入的字段——存量超标不阻塞不相关字段的 update。
 //   单位:summary 按字符(中英同权,100 字≈300B,用户拍板放宽);objective 按字节(250B)。
@@ -24,7 +27,6 @@ const DISCIPLINE = {
   summary: { unit: "chars", max: 100 },
   objective: { unit: "bytes", max: 250 },
 };
-const NEXT_ACTIONS_MAX = 3;
 const byteLen = (s) => Buffer.byteLength(s, "utf8");
 
 export function emptyState() {
@@ -129,9 +131,6 @@ function normalizePatch(patch) {
       if (size > rule.max) throw new Error(`content discipline: ${field} is ${size} ${rule.unit} > ${limitLabel} limit (one-line conclusion + pointer, details go to memories/daily)`);
     }
   }
-  if (Array.isArray(normalized.nextActions) && normalized.nextActions.length > NEXT_ACTIONS_MAX) {
-    throw new Error(`content discipline: nextActions has ${normalized.nextActions.length} items > ${NEXT_ACTIONS_MAX} (merge similar pending items, move done ones to completed)`);
-  }
   return normalized;
 }
 
@@ -203,24 +202,12 @@ export function renderCurrentState(root, maxBytes = 3072) {
   const state = loadCurrentState(root);
   if (state.invalid) return `<current-state available="false" error="${xml(state.invalid.join("; "))}" />\n`;
   if (state.revision === 0 && !state.objective && !state.summary) return `<current-state available="false" />\n`;
-  const body = [
-    `status: ${xml(state.status)}`,
-    `objective: ${xml(state.objective)}`,
-    `summary: ${xml(state.summary)}`,
-    renderList("completed", state.completed),
-    renderList("nextActions", state.nextActions),
-    renderList("blockers", state.blockers),
-    renderList("decisions", state.decisions),
-    renderList("workingFiles", state.workingFiles),
-    renderList("verification", state.verification),
-  ].join("\n");
   const head = `<current-state source="cosmic-phantom" revision="${state.revision}" updated-at="${xml(state.updatedAt)}">\n`;
   const tail = "\n</current-state>\n";
   const budget = Math.max(0, maxBytes - Buffer.byteLength(head + tail));
-  let text = body;
-  while (Buffer.byteLength(text) > budget && text.length) text = text.slice(0, Math.floor(text.length * 0.9));
-  if (text.length < body.length) text += "\n[truncated; run current-state.js show for full state]";
-  return head + text + tail;
+  // 2026-12-02：改走唯一渲染器。原实现按字符比例切，会切断半行且不说丢了哪几条。
+  const block = renderStateBlock(state, { quota: budget, sections: "all", escape: xml, labels: "raw" });
+  return head + block.text + tail;
 }
 
 function output(value) { process.stdout.write(JSON.stringify(value, null, 2) + "\n"); }
