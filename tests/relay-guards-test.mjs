@@ -47,12 +47,13 @@ try {
   // P6-2 快照 revision 不一致 → 红。
   writeFileSync(join(ROOT, "AGENTS.md"), "# AGENTS\n\n<!-- snapshot-start -->\n- 接力状态（revision 3）:\n<!-- snapshot-end -->\n", "utf8");
   const staleSnap = parse(cli(["verify"]).stdout);
-  ok("快照落后时报 SNAPSHOT_STALE", faults(staleSnap).has("SNAPSHOT_STALE"), JSON.stringify(staleSnap.relay));
+  const snapWarn = (v) => (v.stale || []).filter(x => /快照 revision/.test(x));
+  ok("快照落后时报一次（F6 单条）", snapWarn(staleSnap).length === 1, JSON.stringify(snapWarn(staleSnap)));
 
-  // 修正快照后消失（未迁移时项目状态为 revision 0，快照也要写 0 才算对齐）。
-  writeFileSync(join(ROOT, "AGENTS.md"), "# AGENTS\n\n<!-- snapshot-start -->\n- 接力状态（revision 0）:\n<!-- snapshot-end -->\n", "utf8");
+  // 修正快照后消失（此时还没迁移，F6 比对的是旧单文件 revision 6）。
+  writeFileSync(join(ROOT, "AGENTS.md"), "# AGENTS\n\n<!-- snapshot-start -->\n- 接力状态（revision 6）:\n<!-- snapshot-end -->\n", "utf8");
   const freshSnap = parse(cli(["verify"]).stdout);
-  ok("快照对齐后不再报", !faults(freshSnap).has("SNAPSHOT_STALE"), JSON.stringify(freshSnap.relay));
+  ok("快照对齐后不再报", snapWarn(freshSnap).length === 0, JSON.stringify(snapWarn(freshSnap)));
 
   // P6-5 登记项目却仍留旧单文件 → 红；迁移后消失。
   const legacyKeep = parse(cli(["verify"]).stdout);
@@ -92,17 +93,17 @@ try {
 
   // 快照带项目 id：按该项目比对，而不是拿第一个项目凑。
   writeFileSync(join(ROOT, "AGENTS.md"), "# AGENTS\n\n<!-- snapshot-start -->\n- 接力状态（revision 6 · demo）:\n<!-- snapshot-end -->\n", "utf8");
-  ok("快照带项目 id 且一致时不报", !faults(parse(cli(["verify"]).stdout)).has("SNAPSHOT_STALE"), "");
+  ok("快照带项目 id 且一致时不报", snapWarn(parse(cli(["verify"]).stdout)).length === 0, "");
   writeFileSync(join(ROOT, "AGENTS.md"), "# AGENTS\n\n<!-- snapshot-start -->\n- 接力状态（revision 1 · demo）:\n<!-- snapshot-end -->\n", "utf8");
   const drift = parse(cli(["verify"]).stdout);
-  ok("快照带项目 id 不一致时报 SNAPSHOT_STALE", faults(drift).has("SNAPSHOT_STALE"), JSON.stringify(drift.relay));
+  ok("快照带项目 id 不一致时报一次", snapWarn(drift).length === 1, JSON.stringify(snapWarn(drift)));
 
   // 复原快照后再做“无故障”断言。
   writeFileSync(join(ROOT, "AGENTS.md"), "# AGENTS\n\n<!-- snapshot-start -->\n- 接力状态（revision 6 · demo）:\n<!-- snapshot-end -->\n", "utf8");
 
   // 正常引擎不应有 relay 故障。
   const clean = parse(cli(["verify"]).stdout);
-  const relayFaults = [...faults(clean)].filter(code => ["SNAPSHOT_STALE", "OMISSION_UNREPORTED", "DECISION_IN_RESIDENT", "LEGACY_STATE_PRESENT"].includes(code));
+  const relayFaults = [...faults(clean)].filter(code => ["OMISSION_UNREPORTED", "DECISION_IN_RESIDENT", "LEGACY_STATE_PRESENT"].includes(code));
   ok("正常实例无接力故障", relayFaults.length === 0, JSON.stringify(relayFaults));
 } finally {
   rmSync(SB, { recursive: true, force: true });

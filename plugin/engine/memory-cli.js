@@ -1227,9 +1227,11 @@ function cmdVerify() {
       const configMtime = hookConfigPath && existsSync(hookConfigPath) ? statSync(hookConfigPath).mtimeMs : 0;
       const today = new Date();
       let hookFails = 0, hookDay = "";
+      // 2026-12-03：日志文件名用本地日期（与 daily 同口径）；原先用 UTC 日期，
+      //   在 UTC+8 的凌晨 0–8 点会去找前一天的文件，守卫静默失明。
+      const localTag = (t) => new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 10);
       for (const off of [0, 1]) {
-        const d = new Date(today.getTime() - off * 86400000);
-        const tag = d.toISOString().slice(0, 10);
+        const tag = localTag(today.getTime() - off * 86400000);
         const logFile = join(hookLogDir, `hook-${tag}.jsonl`);
         if (!existsSync(logFile)) continue;
         for (const ln of readFileSync(logFile, "utf8").split("\n")) {
@@ -1940,27 +1942,14 @@ function cmdVerify() {
     try { domainsInfo = memoryDomains.domainStats(ROOT); }
     catch (error) { domainsInfo = { available: false, error: String(error.message || error) }; }
   }
-  // 接力接线检查（2026-12-02 P6）：快照是否跟得上状态、省略是否被报告、决定是否混进常驻、
-  //   登记项目后是否还留着无主旧状态。这四条都能在本地确定性判定，不依赖任何宿主。
+  // 接力接线检查（2026-12-02 P6）：省略是否被报告、决定是否混进常驻、登记项目后是否还留旧状态。
+  //   快照一致性由 F6 负责，这里不再重复判定（2026-12-02 清理：同一故障曾报两条）。
   let relayInfo = null;
   try {
     const projectIds = registeredProjectIds(ROOT);
     const targetId = projectIds[0];
     const scoped = loadCurrentState(ROOT, targetId ? { projectId: targetId } : {});
     const issues = [];
-    const snapFile = join(ROOT, "AGENTS.md");
-    if (existsSync(snapFile)) {
-      const snapText = readFileSync(snapFile, "utf8");
-      const marked = snapText.match(/- 接力状态（revision (\d+)(?: · ([a-z0-9-]+))?）/);
-      if (marked) {
-        // 快照自带项目 id 时按它比，否则退回第一个已登记项目。
-        const snapProject = marked[2] || targetId;
-        const snapState = snapProject ? loadCurrentState(ROOT, { projectId: snapProject }) : scoped;
-        if (Number(marked[1]) !== snapState.revision) {
-          issues.push({ code: "SNAPSHOT_STALE", message: `快照 revision ${marked[1]} 与${snapProject ? `项目 ${snapProject} ` : ""}状态 revision ${snapState.revision} 不一致` });
-        }
-      }
-    }
     const residentMeta = { sections: "resident", freshness: true, root: ROOT, project: targetId ? { bound: true, project: { id: targetId, name: targetId } } : { bound: false } };
     const residentTight = renderStateBlock(scoped, { ...residentMeta, quota: 120 });
     if (residentTight.omitted.length && !/[省略]/.test(residentTight.text)) {

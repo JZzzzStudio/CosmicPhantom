@@ -28,12 +28,6 @@ function compactLines(value, maxBytes) {
   return truncateUtf8(lines.join("\n"), maxBytes);
 }
 
-function renderList(label, values, maxItems) {
-  const selected = Array.isArray(values) ? values.slice(0, maxItems) : [];
-  if (!selected.length) return "";
-  return `${label}:\n${selected.map(value => `- ${escapeXml(value)}`).join("\n")}`;
-}
-
 // 状态段按优先级截断：下一步 > 阻塞 > 决定；summary 最后裁。
 // 字段内按条保留：nextActions 第一条永远优先装入（F3 截断语义）。
 // 2026-12-02：状态块改由 lib/state-render.js 统一渲染。

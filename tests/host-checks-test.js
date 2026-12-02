@@ -134,7 +134,11 @@ function createExplicitConfiguration() {
   write(transcript, "{}\n");
   const transcriptTime = new Date(now - 2 * 60 * 60 * 1000);
   fs.utimesSync(transcript, transcriptTime, transcriptTime);
-  const daily = path.join(ROOT, "daily", `${tag}.md`);
+  // 夹具要按 transcript 的本地日期建 daily：跨午夜时 now-2h 属于前一天，
+  //   原实现用今天的日期，凌晨跑会找不到对应 daily 而漏报（2026-12-03 修复）。
+  const transcriptTag = localDateTag(now - 2 * 60 * 60 * 1000);
+  const daily = path.join(ROOT, "daily", `${transcriptTag}.md`);
+  write(daily, "# Synthetic daily\n");
   const dailyTime = new Date(now - 3 * 60 * 60 * 1000);
   fs.utimesSync(daily, dailyTime, dailyTime);
   const config = {
