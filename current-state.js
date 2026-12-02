@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { STATE_TTL_DAYS, stateItemKey } from "./lib/state-contract.js";
-import { registeredProjectIds, validateProjectId } from "./lib/project.js";
+import { projectFromArgs, registeredProjectIds, validateProjectId } from "./lib/project.js";
 import { renderStateBlock } from "./lib/state-render.js";
 
 export const STATE_FILE = "current-state.json";
@@ -356,6 +356,7 @@ function main() {
   const { command, get } = parseArgs(argv);
   const root = get("--root") || join(homedir(), ".cosmic-phantom");
   const projectId = get("--project") || process.env.CP_PROJECT_ID || undefined;
+  const projectBinding = projectFromArgs(root, argv);
   try {
     if (command === "show") output(loadCurrentState(root, { projectId }));
     else if (command === "history") {
@@ -364,7 +365,7 @@ function main() {
       try { history = JSON.parse(readFileSync(target.file, "utf8")).history || []; } catch { history = []; }
       output({ project: projectId || null, count: history.length, history: history.map(item => ({ revision: item.revision, at: item.at, objective: item.state?.objective || "" })) });
     }
-    else if (command === "render") process.stdout.write(renderCurrentState(root, Number(get("--bytes") || 3072), { projectId }));
+    else if (command === "render") process.stdout.write(renderCurrentState(root, Number(get("--bytes") || 3072), { projectId, project: projectBinding }));
     else if (command === "validate") {
       const file = get("--file");
       if (!file || !existsSync(file)) throw new Error("validate requires --file");

@@ -50,7 +50,7 @@ import { summarize as failopenSummarize, FAILOPEN_THRESHOLDS } from "./lib/failo
 //   此前 verify/recall 各自 JSON.parse 绕过校验，且 TTL 键公式与写入侧各存一份（口径分叉即静默全绿）。
 import { loadCurrentState } from "./current-state.js";
 import { renderStateBlock } from "./lib/state-render.js";
-import { listProjects, projectFromArgs, registerProject, resolveProject } from "./lib/project.js";
+import { listProjects, projectFromArgs, registerProject, registeredProjectIds, resolveProject } from "./lib/project.js";
 import { migrateStateToProject, rollbackStateMigration } from "./current-state.js";
 import { staleStateItems, untrackedStateItems } from "./lib/state-contract.js";
 // CONTEXT 判据叶子是 CJS（消费者跨 CJS/ESM），默认导入再解构，不依赖具名导出探测。
@@ -1927,7 +1927,41 @@ function cmdVerify() {
     try { domainsInfo = memoryDomains.domainStats(ROOT); }
     catch (error) { domainsInfo = { available: false, error: String(error.message || error) }; }
   }
-  out({ auditedAt: new Date().toISOString(), mode: MODE, root: ROOT, domains: domainsInfo, semantic: semanticInfo, total: entries.length, fields: { cards: entries.length, situation: situationCount, entities: entitiesCount, epistemic: epistemicDist, correctionsTop, conflicts: conflictCards.length, conflictIds: conflictCards.slice(0, 5) }, noise, empty, legacy, noiseRate: entries.length ? +(noise / entries.length).toFixed(3) : 0, bad: bad.slice(0, 20), stale, indexDrift: drift, indexHint: drift ? "索引与真源不一致，运行 index 重建" : undefined, absorption, injections, work: workInfo, coverage: coverageInfo, candidates: candidateInfo, sync: syncInfo, map: mapInfo, graph: graphInfo, failopen: failopenInfo, privacy: privacyInfo, tree: treeInfo, tags: tagsInfo });
+  // 接力接线检查（2026-12-02 P6）：快照是否跟得上状态、省略是否被报告、决定是否混进常驻、
+  //   登记项目后是否还留着无主旧状态。这四条都能在本地确定性判定，不依赖任何宿主。
+  let relayInfo = null;
+  try {
+    const projectIds = registeredProjectIds(ROOT);
+    const targetId = projectIds[0];
+    const scoped = loadCurrentState(ROOT, targetId ? { projectId: targetId } : {});
+    const issues = [];
+    const snapFile = join(ROOT, "AGENTS.md");
+    if (existsSync(snapFile)) {
+      const snapText = readFileSync(snapFile, "utf8");
+      const marked = snapText.match(/- 接力状态（revision (\d+)）/);
+      if (marked && Number(marked[1]) !== scoped.revision) {
+        issues.push({ code: "SNAPSHOT_STALE", message: `快照 revision ${marked[1]} 与状态 revision ${scoped.revision} 不一致` });
+      }
+    }
+    const residentMeta = { sections: "resident", freshness: true, root: ROOT, project: targetId ? { bound: true, project: { id: targetId, name: targetId } } : { bound: false } };
+    const residentTight = renderStateBlock(scoped, { ...residentMeta, quota: 120 });
+    if (residentTight.omitted.length && !/[省略]/.test(residentTight.text)) {
+      issues.push({ code: "OMISSION_UNREPORTED", message: "预算不足时没有输出省略说明" });
+    }
+    // 决定检查用宽松预算：预算太小会把决定段整段省略，从而漏检。
+    const residentFull = renderStateBlock(scoped, { ...residentMeta, quota: 1600 });
+    if (/^决定:/m.test(residentFull.text)) {
+      issues.push({ code: "DECISION_IN_RESIDENT", message: "常驻注入里仍出现决定段" });
+    }
+    if (projectIds.length && existsSync(join(ROOT, "current-state.json"))) {
+      issues.push({ code: "LEGACY_STATE_PRESENT", message: "已登记项目但仍保留 old 单文件状态，存在双真源风险" });
+    }
+    relayInfo = { projects: projectIds.length, target: targetId || null, issues };
+    for (const issue of issues) stale.push(`[${issue.code}] ${issue.message}`);
+  } catch (error) {
+    relayInfo = { error: String(error.message || error).slice(0, 120) };
+  }
+  out({ auditedAt: new Date().toISOString(), mode: MODE, root: ROOT, domains: domainsInfo, relay: relayInfo, semantic: semanticInfo, total: entries.length, fields: { cards: entries.length, situation: situationCount, entities: entitiesCount, epistemic: epistemicDist, correctionsTop, conflicts: conflictCards.length, conflictIds: conflictCards.slice(0, 5) }, noise, empty, legacy, noiseRate: entries.length ? +(noise / entries.length).toFixed(3) : 0, bad: bad.slice(0, 20), stale, indexDrift: drift, indexHint: drift ? "索引与真源不一致，运行 index 重建" : undefined, absorption, injections, work: workInfo, coverage: coverageInfo, candidates: candidateInfo, sync: syncInfo, map: mapInfo, graph: graphInfo, failopen: failopenInfo, privacy: privacyInfo, tree: treeInfo, tags: tagsInfo });
 }
 
 function cmdDistill(days = 30, dryRun = false) {
