@@ -106,7 +106,7 @@ function resolveMode(root) {
 }
 const MODE = resolveMode(ROOT);
 // 写命令清单（T00）：引擎态下默认拒绝，需 --allow-engine-write 显式放行
-const WRITE_CMDS = new Set(["add", "candidate", "domains", "mutate", "supersede", "correct", "index", "maintain", "distill", "organize", "relink", "import", "reject", "dream", "feedback"]);
+const WRITE_CMDS = new Set(["add", "candidate", "domains", "mutate", "supersede", "correct", "index", "maintain", "distill", "organize", "relink", "import", "reject", "feedback"]);
 // 便携运行时（K15 修复配套）；ROOT 缺 tools/node 时（沙箱/副拷贝）回退当前 node——
 //   否则 spawnSync 静默 ENOENT 空输出（2026-08-31 expand 沙箱测试暴露）
 const NODE_BIN = existsSync(join(ROOT, "tools", "node", "node.exe")) ? join(ROOT, "tools", "node", "node.exe") : process.execPath;
@@ -2234,8 +2234,6 @@ function cmdMaintain() {
   cmdOrganize(["--apply"]);   // 2026-08-28 memories 治理：🕰️ 卡归档过去/ 子目录（幂等）
   cmdEvalGolden();   // 2026-08-28：黄金集评测挂链（用户拍板），收尾链末步自动验收检索
   try { cmdDailyIndex(); } catch {}
-  // 票 12：周期 review —— 每次 maintain 产一份 dream 报告（只读），提案单独 --propose
-  try { const r = spawnSync(process.execPath, ["--experimental-sqlite", join(ENGINE_ROOT, "memory-cli.js"), "dream", "--write", "--root", ROOT], { encoding: "utf8", timeout: 60000 }); console.log(r.status === 0 ? "[maintain] dream 报告已刷新" : "[maintain] dream 跳过：" + String(r.stderr || "").slice(0, 60)); } catch (e) { console.log("[maintain] dream 跳过：" + String(e.message || e).slice(0, 60)); }
   out({ done: true, steps: ["index", "embed", "distill", "project-version", "mirror", "organize", "eval", "daily-index"] });
 }
 
@@ -2937,56 +2935,6 @@ switch (cmd) {
     const tree = buildTree(entries);
     const dir = writeTree(ROOT, tree);
     out({ ok: true, dir, nodes: tree.nodes.length, corpusHash: tree.corpusHash, ...treeStats(ROOT, entries) });
-    break;
-  }
-  case "dream": {
-    // T12 离线反思（只读第一版）：缺 situation / 作用域分布 / 重复组 / 无证据卡
-    const { planReview, writeReport, proposePlan } = await import("./dream.js");
-    const plan = planReview(ROOT);
-    if (args.includes("--write")) plan.report = writeReport(ROOT, plan);
-    // 逐条接受（票 12 v3）：只执行有明确目标值的操作；合并类一律拒绝。
-    if (args.includes("--accept")) {
-      const file = get("--accept");
-      const index = Number(get("--index") || 0);
-      if (!file || !existsSync(file)) { out({ ok: false, error: "用法: dream --accept <proposals.json> --index N [--situation 文本 | --to agent]" }); break; }
-      const prop = JSON.parse(readFileSync(file, "utf8"));
-      const op = (prop.ops || [])[index];
-      const { acceptOp } = await import("./dream.js");
-      const decision = acceptOp(ROOT, op, { situation: get("--situation"), to: get("--to") });
-      if (!decision.ok) { out(decision); break; }
-      const dlog = join(ROOT, "pro", "dream", "accepts-" + new Date().toISOString().slice(0, 10) + ".jsonl");
-      if (decision.op === "set-situation") {
-        const r = mutateEntryById(MEM_DIR, decision.id, (raw) => {
-          const line = "situation: " + decision.situation;
-          return /^situation:/m.test(raw) ? raw.replace(/^situation:.*$/m, line) : raw.replace(/^scope:.*$/m, (m) => line + String.fromCharCode(10) + m);
-        });
-        appendFileSync(dlog, JSON.stringify({ at: new Date().toISOString(), index, ...decision, write: r.ok ? "ok" : r.reason }) + String.fromCharCode(10));
-        out({ ok: r.ok, ...decision, write: r.ok ? "ok" : r.reason });
-        break;
-      }
-      if (decision.op === "scope-review") {
-        let changed = 0;
-        for (const id of decision.ids || []) {
-          const r = mutateEntryById(MEM_DIR, id, (raw) => raw.replace(/^scope:.*$/m, "scope: " + decision.to));
-          if (r.ok) changed += 1;
-        }
-        appendFileSync(dlog, JSON.stringify({ at: new Date().toISOString(), index, ...decision, changed }) + String.fromCharCode(10));
-        out({ ok: true, ...decision, changed });
-        break;
-      }
-      out(decision);
-      break;
-    }
-    if (args.includes("--propose")) {
-      const prop = proposePlan(ROOT, plan);
-      // 2026-11-19（票 12 / 挑刺 B8）：提案产物写到 pro/dream/，随数据仓同步，不再落 .flags
-      const dir = join(ROOT, "pro", "dream");
-      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-      const f = join(dir, "proposals-" + prop.at.slice(0, 10) + ".json");
-      writeFileSync(f, JSON.stringify(prop, null, 2) + String.fromCharCode(10));
-      plan.proposals = { file: f, count: prop.count };
-    }
-    out(plan);
     break;
   }
   case "graph-build": {

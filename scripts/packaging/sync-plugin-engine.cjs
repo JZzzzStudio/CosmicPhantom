@@ -8,7 +8,7 @@ const root = path.resolve(__dirname, "..", "..");
 const target = path.join(root, "plugin", "engine");
 const files = [
   "arrival-check.js", "candidate-distill.js", "candidate-review.js", "candidates.js", "current-state.js", "dates.js", "decision-cards.js",
-  "dream.js", "embed-tokenizer.js", "embed.js", "events.js", "graph-edges.js", "graph-refine.js",
+  "embed-tokenizer.js", "embed.js", "events.js", "graph-edges.js", "graph-refine.js",
   "identity-card.js", "inject-config.js", "inject.js", "legacy-memory-compat.js", "link-graph.js", "log_turn.js", "memory-cli.js",
   "memory-domains.js", "memory-migrate.js", "memory-retrieval.js", "privacy-probe.js", "reply-check.js", "resume-context.js", "session-adapter.js",
   "skills-sync.js", "tag-normalize.js", "topic-tree.js", "validate.js",
