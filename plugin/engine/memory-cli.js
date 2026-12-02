@@ -71,8 +71,6 @@ try { instanceAuth = await import("./lib/instance-auth.js"); } catch {}
 // F52 表示层（T04）：同样可选装载，缺模块时跳过
 let treeBuild = null, treeStatsFn = null;
 // F54 标签体检（T05）：同样可选装载
-let tagReportFn = null, tagAliasFn = null, tagBaselineRead = null, tagBaselineWrite = null;
-try { const _tn = await import("./tag-normalize.js"); ({ tagReport: tagReportFn, loadAlias: tagAliasFn, readBaseline: tagBaselineRead, writeBaseline: tagBaselineWrite } = _tn); globalThis.__cpTagNormalize = _tn; } catch {}
 try { ({ buildTree: treeBuild, treeStats: treeStatsFn } = await import("./topic-tree.js")); } catch {}
 try { ({ probe: privacyProbe, GLOBAL_SURFACE_FILES: globalSurfaceFiles } = await import("./privacy-probe.js")); } catch {}
 try { ({ checkSync: checkSyncRepos, checkMap: checkDirectoryMap } = await import("./lib/sync-check.js")); } catch {}
@@ -933,63 +931,6 @@ function cmdCorrect(id, note) {
 //   纪律：默认 dry-run；--apply 必须带 --confirm；改前整目录备份 + 逐卡变更清单，可回滚。
 function fsStatSize(p) { try { return statSync(p).size; } catch { return 0; } }
 
-function cmdTagNormalize(apply, confirm) {
-  const SOURCE_DIR = MEM_DIR;
-  const files = listMemoryFiles(SOURCE_DIR);
-  const entryById = new Map(listMemoryEntries(SOURCE_DIR).map((e) => [String(e.id), e]));
-  const alias = tagAliasFn ? tagAliasFn(ROOT) : {};
-
-  const TAGMAP_MODE = process.env.CP_TAGMAP || 'all';
-  const isCardId = (t) => /^\d{8}-\d{3,4}$/.test(t) || /^\d{4}-\d{2}-\d{2}-\d{3}$/.test(t);
-  const isDate = (t) => /^\d{4}-\d{2}-\d{2}$/.test(t);
-  const mapTag = (t) => {
-    if (isCardId(t)) return '蒸馏条目';
-    if (TAGMAP_MODE === 'ids') return t;
-    if (isDate(t)) return '日期';
-    if (TAGMAP_MODE === 'ids-dates') return t;
-    try { const { canonicalTag } = requireTagger(); return canonicalTag(t, alias); } catch { return t; }
-  };
-  function requireTagger() { return globalThis.__cpTagNormalize || {}; }
-  const changes = [];
-  const newTagsById = new Map();
-  for (const e of entryById.values()) {
-    const raw = String(e.meta && e.meta.tags ? e.meta.tags : '').replace(/^\[|\]$/g, '').split(',').map((x) => x.trim()).filter(Boolean);
-    const mapped = [...new Set(raw.map(mapTag).filter(Boolean))];
-    const a = JSON.stringify(raw.slice().sort());
-    const b = JSON.stringify(mapped.slice().sort());
-    if (a !== b) { changes.push({ id: e.id, before: raw, after: mapped }); newTagsById.set(String(e.id), mapped); }
-  }
-  if (!apply) {
-    const kinds = new Set(); for (const e of entryById.values()) String(e.meta && e.meta.tags || '').replace(/^\[|\]$/g, '').split(',').map((x) => x.trim()).filter(Boolean).forEach((t) => kinds.add(t));
-    return out({ dryRun: true, cards: entryById.size, changedCards: changes.length, kindsBefore: kinds.size, ratioBefore: +(kinds.size / (entryById.size || 1)).toFixed(3), sample: changes.slice(0, 5) });
-  }
-  if (!confirm) return out({ refused: '改历史卡必须显式 --confirm', changedCards: changes.length });
-
-  // 备份（整目录复制，体积小）
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const bk = join(ROOT, 'backup', 'memories-pre-tagmerge-' + stamp);
-  cpSync(SOURCE_DIR, bk, { recursive: true });
-  const manifest = { at: new Date().toISOString(), backup: bk, changedCards: changes.length, changes };
-  writeFileSync(join(ROOT, 'backup', 'tag-merge-' + stamp + '.json'), JSON.stringify(manifest, null, 2), 'utf8');
-
-  // 逐文件重写 tags 行（按 id 命中）
-  let rewritten = 0;
-  for (const f of files) {
-    const raw = readFileSync(f, 'utf8');
-    const blocks = raw.split(/^\s*§{3,}\s*$/m);
-    let dirty = false;
-    const next = blocks.map((block) => {
-      const idm = block.match(/^id:\s*(\S+)\s*$/m);
-      if (!idm || !newTagsById.has(idm[1])) return block;
-      const tags = newTagsById.get(idm[1]);
-      const line = 'tags: [' + tags.join(', ') + ']';
-      if (/^tags:.*$/m.test(block)) { dirty = true; return block.replace(/^tags:.*$/m, line); }
-      return block;
-    });
-    if (dirty) { writeFileSync(f, next.join('\n§§§\n'), 'utf8'); rewritten += 1; }
-  }
-  out({ ok: true, files: rewritten, changedCards: changes.length, backup: bk });
-}
 
 function cmdDailyIndex() {
   const rows = new Map();
@@ -1799,19 +1740,6 @@ function cmdVerify() {
         + dead.slice(0, 5).map((d) => `${d.name}${d.topReasons && d.topReasons[0] ? `(${d.topReasons[0]})` : ""}`).join("；"));
     }
   } catch (e) { failopenInfo = { error: String(e.message || e).slice(0, 80) }; }
-  // F54 标签体检（T05）：棘轮——比率与独用标签数只许降不许升
-  let tagsInfo = null;
-  try {
-    if (tagReportFn) {
-      const rep = tagReportFn(listMemoryEntries(MEM_DIR), tagAliasFn(ROOT) || {});
-      const base = tagBaselineRead(ROOT);
-      tagsInfo = { ...rep, baselineRatio: base ? base.ratio : null };
-      if (base) {
-        if (rep.ratio > base.ratio + 0.02) stale.push("[F54] 标签比率回升 " + rep.ratio + "（基线 " + base.ratio + "）——新卡请复用既有标签");
-        if (rep.singletonTags > base.singletonTags + 20) stale.push("[F54] 只用一次的标签增加 " + (rep.singletonTags - base.singletonTags) + " 个（基线 " + base.singletonTags + "）");
-      }
-    }
-  } catch (e) { tagsInfo = { error: String(e.message || e).slice(0, 80) }; }
   // F52 表示层守卫（T04：树与语料不同步 / 体积超限）
   let treeInfo = null;
   try {
@@ -1909,7 +1837,7 @@ function cmdVerify() {
   } catch (error) {
     relayInfo = { error: String(error.message || error).slice(0, 120) };
   }
-  out({ auditedAt: new Date().toISOString(), mode: MODE, root: ROOT, domains: domainsInfo, relay: relayInfo, semantic: semanticInfo, total: entries.length, fields: { cards: entries.length, situation: situationCount, entities: entitiesCount, epistemic: epistemicDist, correctionsTop, conflicts: conflictCards.length, conflictIds: conflictCards.slice(0, 5) }, noise, empty, legacy, noiseRate: entries.length ? +(noise / entries.length).toFixed(3) : 0, bad: bad.slice(0, 20), stale, indexDrift: drift, indexHint: drift ? "索引与真源不一致，运行 index 重建" : undefined, absorption, injections, work: workInfo, coverage: coverageInfo, candidates: candidateInfo, sync: syncInfo, map: mapInfo, graph: graphInfo, failopen: failopenInfo, privacy: privacyInfo, tree: treeInfo, tags: tagsInfo });
+  out({ auditedAt: new Date().toISOString(), mode: MODE, root: ROOT, domains: domainsInfo, relay: relayInfo, semantic: semanticInfo, total: entries.length, fields: { cards: entries.length, situation: situationCount, entities: entitiesCount, epistemic: epistemicDist, correctionsTop, conflicts: conflictCards.length, conflictIds: conflictCards.slice(0, 5) }, noise, empty, legacy, noiseRate: entries.length ? +(noise / entries.length).toFixed(3) : 0, bad: bad.slice(0, 20), stale, indexDrift: drift, indexHint: drift ? "索引与真源不一致，运行 index 重建" : undefined, absorption, injections, work: workInfo, coverage: coverageInfo, candidates: candidateInfo, sync: syncInfo, map: mapInfo, graph: graphInfo, failopen: failopenInfo, privacy: privacyInfo, tree: treeInfo });
 }
 
 function cmdDistill(days = 30, dryRun = false) {
@@ -2913,19 +2841,6 @@ switch (cmd) {
     break;
   }
   case "import": cmdImport(get("--from")); break;
-  case "tags": {
-    if (args.includes("--normalize")) { cmdTagNormalize(args.includes("--apply"), args.includes("--confirm")); break; }
-    const mod = await import("./tag-normalize.js");
-    const rep = mod.tagReport(listMemoryEntries(MEM_DIR), mod.loadAlias(ROOT));
-    if (args.includes("--write-baseline")) {
-      const base = mod.readBaseline(ROOT);
-      if (!args.includes("--confirm")) { out({ refused: "需 --confirm", ratio: rep.ratio }); break; }
-      if (base && rep.ratio > base.ratio + 0.001) { out({ refused: "新比率高于基线，拒绝洗白", now: rep.ratio, baseline: base.ratio }); break; }
-      rep.baseline = mod.writeBaseline(ROOT, rep);
-    }
-    out(rep);
-    break;
-  }
   case "tree": {
     // T04 表示层：构建主题树 + 结构摘要（派生，可删可重建）
     const { buildTree, writeTree, treeStats } = await import("./topic-tree.js");
