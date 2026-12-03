@@ -46,8 +46,8 @@ ok("中文有当前限制段", text.zh.includes("## ⚠️ 当前限制"));
 ok("英文有当前限制段", text.en.includes("## Current limitations"));
 ok("中文声明迁移不等于逐卡复核", text.zh.includes("不等于逐卡正文复核"));
 ok("英文声明迁移不等于逐卡复核", /not a line-by-line review/.test(text.en));
-ok("中文声明派生导航滞后", text.zh.includes("派生导航"));
-ok("英文声明派生导航滞后", /derived navigation/i.test(text.en));
+ok("中文不再宣称已删的派生导航", !/关系图和主题树|links\.json/.test(text.zh));
+ok("英文不再宣称已删的派生导航", !/relationship graph|topic tree|links\.json/i.test(text.en));
 
 console.log("\n[4] 相对文档链接可解析");
 const localLinks = [];

@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="680" viewBox="0 0 1200 680" role="img" aria-label="Cosmic Phantom architecture">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a0f1e"/>
+      <stop offset="1" stop-color="#0e1730"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#4b5f8c"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="680" fill="url(#bg2)"/>
+
+  <g font-family="Segoe UI, PingFang SC, Microsoft YaHei, sans-serif">
+    <text x="48" y="56" fill="#f5f7ff" font-size="30" font-weight="700">How CP works</text>
+    <text x="48" y="88" fill="#7f8fb5" font-size="16">Raw evidence first. Confirmed memory second. Bounded injection last.</text>
+
+    <!-- Agent -->
+    <rect x="48" y="140" width="210" height="96" rx="14" fill="#111a30" stroke="#2c3b61"/>
+    <text x="153" y="180" text-anchor="middle" fill="#dbe4ff" font-size="18" font-weight="600">Any Agent</text>
+    <text x="153" y="208" text-anchor="middle" fill="#7f8fb5" font-size="14">CLI · MCP · hooks</text>
+
+    <!-- MCP -->
+    <rect x="300" y="140" width="150" height="96" rx="14" fill="#111a30" stroke="#2c3b61"/>
+    <text x="375" y="180" text-anchor="middle" fill="#dbe4ff" font-size="18" font-weight="600">MCP</text>
+    <text x="375" y="208" text-anchor="middle" fill="#7f8fb5" font-size="14">17 tools</text>
+    <path d="M258 188 H300" stroke="#4b5f8c" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- Engine box -->
+    <rect x="48" y="286" width="1104" height="330" rx="18" fill="#0c1428" stroke="#223154"/>
+    <text x="76" y="322" fill="#8ea0c9" font-size="14" letter-spacing="3">CP ENGINE · LOCAL FILES</text>
+
+    <!-- events -->
+    <rect x="80" y="350" width="190" height="76" rx="12" fill="#111a30" stroke="#2c3b61"/>
+    <text x="175" y="382" text-anchor="middle" fill="#dbe4ff" font-size="17" font-weight="600">events.db</text>
+    <text x="175" y="406" text-anchor="middle" fill="#7f8fb5" font-size="13">append-only source</text>
+
+    <!-- daily -->
+    <rect x="310" y="350" width="190" height="76" rx="12" fill="#111a30" stroke="#2c3b61"/>
+    <text x="405" y="382" text-anchor="middle" fill="#dbe4ff" font-size="17" font-weight="600">daily/</text>
+    <text x="405" y="406" text-anchor="middle" fill="#7f8fb5" font-size="13">replayable projection</text>
+    <path d="M270 388 H310" stroke="#4b5f8c" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- candidates -->
+    <rect x="540" y="350" width="200" height="76" rx="12" fill="#111a30" stroke="#2c3b61"/>
+    <text x="640" y="382" text-anchor="middle" fill="#dbe4ff" font-size="17" font-weight="600">candidates/</text>
+    <text x="640" y="406" text-anchor="middle" fill="#7f8fb5" font-size="13">pending · isolated</text>
+    <path d="M500 388 H540" stroke="#4b5f8c" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- gate -->
+    <rect x="790" y="340" width="130" height="96" rx="14" fill="#1b1535" stroke="#a78bfa" stroke-width="2"/>
+    <text x="855" y="378" text-anchor="middle" fill="#c4b5fd" font-size="15" font-weight="600">确认门</text>
+    <text x="855" y="400" text-anchor="middle" fill="#9f8fd0" font-size="12">explicit</text>
+    <text x="855" y="418" text-anchor="middle" fill="#9f8fd0" font-size="12">user confirm</text>
+    <path d="M740 388 H790" stroke="#a78bfa" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- domains -->
+    <rect x="960" y="330" width="160" height="116" rx="14" fill="#0f2a2a" stroke="#2dd4bf"/>
+    <text x="1040" y="360" text-anchor="middle" fill="#5eead4" font-size="16" font-weight="600">domains/</text>
+    <text x="1040" y="386" text-anchor="middle" fill="#a7f3d0" font-size="13">project · workspace</text>
+    <text x="1040" y="406" text-anchor="middle" fill="#a7f3d0" font-size="13">preference · global</text>
+    <text x="1040" y="426" text-anchor="middle" fill="#a7f3d0" font-size="13">knowledge · explicit</text>
+    <path d="M920 388 H960" stroke="#2dd4bf" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- retrieval / inject -->
+    <rect x="80" y="500" width="300" height="76" rx="12" fill="#111a30" stroke="#2c3b61"/>
+    <text x="230" y="532" text-anchor="middle" fill="#dbe4ff" font-size="17" font-weight="600">retrieval</text>
+    <text x="230" y="556" text-anchor="middle" fill="#7f8fb5" font-size="13">BM25 · optional local vectors · evidence gate</text>
+
+    <rect x="430" y="500" width="300" height="76" rx="12" fill="#111a30" stroke="#2c3b61"/>
+    <text x="580" y="532" text-anchor="middle" fill="#dbe4ff" font-size="17" font-weight="600">bounded injection</text>
+    <text x="580" y="556" text-anchor="middle" fill="#7f8fb5" font-size="13">identity card · recovery capsule · memory</text>
+
+    <rect x="780" y="500" width="300" height="76" rx="12" fill="#111a30" stroke="#2c3b61"/>
+    <text x="930" y="532" text-anchor="middle" fill="#dbe4ff" font-size="17" font-weight="600">verify</text>
+    <text x="930" y="556" text-anchor="middle" fill="#7f8fb5" font-size="13">provenance · privacy · drift · fail-open</text>
+
+    <path d="M1120 446 V488 H230" stroke="#4b5f8c" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+    <path d="M380 538 H430" stroke="#4b5f8c" stroke-width="2" marker-end="url(#arrow)"/>
+    <path d="M730 538 H780" stroke="#4b5f8c" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <text x="48" y="656" fill="#5b6b92" font-size="14">No cloud model on the hot path. Everything above is reconstructable from local files.</text>
+  </g>
+</svg>

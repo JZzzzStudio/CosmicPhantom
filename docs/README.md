@@ -7,6 +7,8 @@ CP 的公开文档按读者任务组织。首页先说明它解决的问题；�
 | 了解 CP 的目标、适用范围和快速自检 | [仓库 README](../README.md) |
 | 阅读英文简介和快速开始 | [README in English](../README.en.md) |
 | 把 CP 接到 Agent 环境或实例目录 | [接入与配置契约](AGENT-CONFIG.md) |
+| 一条命令注册到宿主并验证 | [MCP 安装器](../npm/README.md) |
+| 查具体命令 | [命令参考](CLI.md) |
 | 理解事件、候选、活跃记忆和检索边界 | [架构与不变量](ARCHITECTURE.md) |
 | 从空实例确认、找回并纠正一条记忆 | [首条记忆演示](FIRST-MEMORY.md) |
 | 阅读 CP 的首版产品闭环和完成标准 | [产品设计](PRODUCT-DESIGN.md) |
