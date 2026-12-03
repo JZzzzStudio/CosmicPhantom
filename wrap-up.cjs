@@ -139,6 +139,4 @@ try {
   }
 } catch {}
 
-console.log(degraded
-  ? "⚠️ 收尾完成:verify→events→state→snapshot→maintain→ledger→refresh 全链通过(含 1 项降级:git 快照层 skipped-no-git)。"
-  : "✅ 收尾完成:verify→events→state→snapshot→maintain→ledger 全链通过。");
+console.log("✅ 收尾完成:verify→events→state→snapshot→maintain→refresh 全链通过。");

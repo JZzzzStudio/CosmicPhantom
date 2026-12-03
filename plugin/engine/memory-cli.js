@@ -852,7 +852,10 @@ function cmdArrival(argsForArrival) {
 
 function cmdIndex(silent) {
   // 月度分桶：条目级索引（桶条目 path=桶文件#id）
-  const docs = visibleLegacyEntries(ROOT, listMemoryEntries(MEM_DIR))
+  // 2026-12-03：索引是内部派生层（检索不读它），必须与真源条目数对齐；
+  //   此前按可见性过滤，实例里唯一旧卡待验证 → 索引 0 条而 verify 见 1 条，
+  //   indexDrift 永久为 true，wrap-up 第 1 步永远过不去。隐私过滤在检索出口，不在这里。
+  const docs = listMemoryEntries(MEM_DIR)
     .map(e => ({ path: e.virtualPath, id: e.id, tokens: tokenize(e.raw), mtime: statSync(e.file).mtimeMs }));
   const idx = { builtAt: new Date().toISOString(), count: docs.length, docs: docs.map(d => ({ path: d.path, id: d.id, mtime: d.mtime })) };
   writeFileSync(INDEX_DB, JSON.stringify(idx, null, 2), "utf8");
