@@ -32,7 +32,7 @@ const ROOT = (rootIndex >= 0 ? process.argv[rootIndex + 1] : "") || process.env.
 process.env.CP_ROOT = ROOT;
 const NODE = process.env.CP_NODE || process.execPath;
 const EVENTS = join(ENGINE_ROOT, "events.js");
-const DECISION_CARDS = join(ENGINE_ROOT, "decision-cards.js");
+const CANDIDATE_DISTILL = join(ENGINE_ROOT, "candidate-distill.js");
 const LOG = join(ROOT, "hook-errors.log");
 
 function logErr(message) { try { appendFileSync(LOG, `[${new Date().toISOString()}] session-adapter: ${message}\n`); } catch {} }
@@ -81,25 +81,30 @@ function main() {
     process.exitCode = 1;
     return;
   }
-  // P1-6：决策卡自动同步覆盖非单日接入端——摄取完成后 --all 全量扫 daily（幂等），
-  //   历史会话的决策行散布多天，单日模式会漏。
-  let cards;
+  // 2026-12-03：决策不再自动写旧 lane。摄取完成后把新事件送进三域候选队列（只建待审候选，
+  //   不激活）。旧 decision-cards.js 仍可手动运行，但不在会话链路上自动建卡。
+  let distill;
   try {
-    cards = spawnSync(NODE, ["--experimental-sqlite", DECISION_CARDS, "--all", "--root", ROOT], { encoding: "utf8", timeout: 120000 });
+    distill = spawnSync(NODE, ["--experimental-sqlite", CANDIDATE_DISTILL, "--three-domains", "--apply", "--root", ROOT], { encoding: "utf8", timeout: 120000 });
   } catch (error) {
-    cards = { status: null, error, stderr: "" };
+    distill = { status: null, error, stderr: "" };
   }
-  const cardsOk = cards.status === 0 && !cards.error;
-  const cardsError = cardsOk ? null : (cards.error ? cards.error.message : "status=" + cards.status + " stderr=" + (cards.stderr || "").slice(0, 200));
-  recordCall("session-adapter.decision-cards");
-  if (!cardsOk) {
-    logErr("decision-cards sync failed: " + cardsError);
-    recordFallback("session-adapter.decision-cards", String(cardsError).slice(0, 60));
+  const distillOk = distill.status === 0 && !distill.error;
+  const distillError = distillOk ? null : (distill.error ? distill.error.message : "status=" + distill.status + " stderr=" + (distill.stderr || "").slice(0, 200));
+  let distillOut = {};
+  // candidate-distill 输出是缩进 JSON（多行）；先整段解析，再退回最后一行，
+  //   否则 created 会被解成 0（2026-12-03 实测抓到）。
+  try { distillOut = JSON.parse((distill.stdout || "").trim()); }
+  catch { try { distillOut = JSON.parse((distill.stdout || "").split("\n").filter(Boolean).pop() || "{}"); } catch {} }
+  recordCall("session-adapter.candidate-distill");
+  if (!distillOk) {
+    logErr("candidate distill failed: " + distillError);
+    recordFallback("session-adapter.candidate-distill", String(distillError).slice(0, 60));
   }
   let manual = {};
   try { manual = JSON.parse((result.stdout || "").split("\n").filter(Boolean).pop() || "{}"); } catch {}
-  process.stdout.write(JSON.stringify({ source: "session", session: "session-" + session, entries: entries.length, logged: manual.logged || 0, skipped: manual.skipped ?? 0, projected: manual.projected ?? 0, empty: manual.empty ?? false, decisionCards: { ok: cardsOk, status: cards.status, ...(cardsOk ? {} : { error: cardsError }) }, at: new Date().toISOString() }, null, 2) + "\n");
-  if (!cardsOk) process.exitCode = 1;
+  process.stdout.write(JSON.stringify({ source: "session", session: "session-" + session, entries: entries.length, logged: manual.logged || 0, skipped: manual.skipped ?? 0, projected: manual.projected ?? 0, empty: manual.empty ?? false, candidateDistill: { ok: distillOk, created: distillOut.created ?? 0, status: distill.status, ...(distillOk ? {} : { error: distillError }) }, at: new Date().toISOString() }, null, 2) + "\n");
+  if (!distillOk) process.exitCode = 1;
 }
 
 try { main(); } catch (error) { logErr("异常: " + error.message); process.stdout.write(JSON.stringify({ source: "session", error: error.message }) + "\n"); process.exitCode = 1; }

@@ -131,7 +131,7 @@ node work.cjs close <slug>
 |---|---|
 | `requirement-clarify.md` | 本文件的①段细则；前沿轮是它的"大设计模式" |
 | `.context/CONTEXT.md` | 术语唯一真源；spec 用词必须与之一致 |
-| 决策卡（`decision-cards.js`） | 难逆决策的载体；spec 引用 id，不建 ADR |
+| 三域候选（`candidate distill-events`） | 难逆决策经确认后成为活跃记忆；spec 引用 memory id，不建 ADR |
 | TaskCreate / Todo | 会话提醒；**work 票据才是真源**，Todo 只投影"今天要做的票" |
 | `current-state.json` | 记"当前 work 项 + 下一张票"，不复制票据全文 |
 | `core/rules.md` §4.15/§4.16 | 票据 done 的证据标准 |
