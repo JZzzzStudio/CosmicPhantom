@@ -11,7 +11,7 @@ const files = [
   "embed-tokenizer.js", "embed.js", "events.js",
   "identity-card.js", "inject-config.js", "inject.js", "legacy-memory-compat.js", "log_turn.js", "memory-cli.js",
   "memory-domains.js", "memory-migrate.js", "memory-retrieval.js", "privacy-probe.js", "reply-check.js", "resume-context.js", "session-adapter.js",
-  "skills-sync.js", "validate.js",
+  "skills-sync.js", "validate.js", "audit-due.cjs", "bootstrap.cjs", "cp-exec.cjs", "cp-sync.cjs", "doctor.cjs", "mcp-smoke.cjs", "sync-reply-policy.mjs", "update-snapshot.js", "work.cjs", "wrap-up.cjs",
 ];
 const dirs = ["lib/binary-vec.js", "lib/context-contract.cjs", "lib/failopen.js", "lib/instance-auth.js", "lib/memory-feedback.js", "lib/source-visibility.js", "lib/state-contract.js", "lib/state-render.js", "lib/sync-check.js", "lib/text-budget.js", "resources/mcp-server/index.js"];
 for (const relative of [...files, ...dirs]) {

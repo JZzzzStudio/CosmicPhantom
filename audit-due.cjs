@@ -40,11 +40,11 @@ const LOG = join(ROOT, 'hook-errors.log');
 const KEY_FILES = [
   // 引擎
   'events.js', 'memory-cli.js', 'validate.js', 'memory-retrieval.js', 'inject.js',
-  'resume-context.js', 'current-state.js', 'link-graph.js', 'session-adapter.js',
+  'resume-context.js', 'current-state.js', 'session-adapter.js',
   'decision-cards.js', 'update-snapshot.js', 'sync-reply-policy.mjs', 'skills-sync.js',
   'embed.js', 'identity-card.js', 'inject-config.js',
   // 收尾与维护层
-  'wrap-up.cjs', 'change-ledger.cjs', 'audit-due.cjs',
+  'wrap-up.cjs', 'audit-due.cjs',
   // C1 交付台账写入点（2026-09-29 STS×CP 补入；改了 = 改「交付前必测」的记账机制）
   'record-delivery-test.cjs',
   // 继承包链路（2026-09-19 补入 —— 原清单**漏了它们**，而这两个恰恰是「在新机上跑一次、错了不好回头」的东西；

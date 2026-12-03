@@ -134,7 +134,7 @@ function resolveMode(root) {
 }
 const MODE = resolveMode(ROOT);
 // 写命令清单（T00）：引擎态下默认拒绝，需 --allow-engine-write 显式放行
-const WRITE_CMDS = new Set(["add", "candidate", "domains", "mutate", "supersede", "correct", "index", "maintain", "distill", "organize", "relink", "import", "reject", "feedback"]);
+const WRITE_CMDS = new Set(["add", "candidate", "domains", "mutate", "supersede", "correct", "index", "maintain", "distill", "organize", "import", "reject", "feedback"]);
 // 便携运行时（K15 修复配套）；ROOT 缺 tools/node 时（沙箱/副拷贝）回退当前 node——
 //   否则 spawnSync 静默 ENOENT 空输出（2026-08-31 expand 沙箱测试暴露）
 const NODE_BIN = existsSync(join(ROOT, "tools", "node", "node.exe")) ? join(ROOT, "tools", "node", "node.exe") : process.execPath;
@@ -398,7 +398,7 @@ ${content.trim()}
   const finalPath = join(MEM_DIR, bucket.file);
   // 写后派生索引自动刷新（2026-08-17 补全）：add/store_memory 落盘即重建 memory-index.db，
   //   根除"写入后 indexDrift 漂移、verify 报不一致"的长期缺口（08-17 两次 store_memory 后均漂移）；
-  //   links/embed 为独立派生层，仍由 relink/embed 重建（事件驱动，不随每次写入自动跑）。
+  //   embed 为独立派生层，由 embed build 重建（事件驱动，不随每次写入自动跑）。
   cmdIndex(true);
   const res = { added: true, id, file: finalPath, path: finalPath, scope, conflicts: candidates };
   if (candidates.length) {
@@ -860,7 +860,7 @@ function cmdIndex(silent) {
 }
 
 // 先落后删（DeerMem 删除保护启发，2026-08-17）：新卡必须存在且校验通过，旧卡才标 🕰️+superseded_by。
-//   防"旧的删了、新的没落成"的静默断裂；写后重建链接图。
+//   防"旧的删了、新的没落成"的静默断裂。
 function cmdSupersede(oldId, newId, opts = {}) {
   // 冲突态（2026-11-19，票 21）：两条并列而不是判输赢；status=⚠️冲突 + conflicts_with。
   const asConflict = opts.asConflict === true;
@@ -901,8 +901,8 @@ function cmdSupersede(oldId, newId, opts = {}) {
     return out({
       ok: true, preview: true, oldId, newId, oldStatus: oldEntry.meta.status,
       will: asConflict
-        ? ["旧卡 status → ⚠️冲突", `旧卡 conflicts_with → ${newId}`, "重建链接图"]
-        : ["旧卡 status → 🕰️过去", `旧卡 superseded_by → ${newId}`, "重建链接图"],
+        ? ["旧卡 status → ⚠️冲突", `旧卡 conflicts_with → ${newId}`, "更新版本链"]
+        : ["旧卡 status → 🕰️过去", `旧卡 superseded_by → ${newId}`, "更新版本链"],
     });
   }
   if (asConflict) {
@@ -923,7 +923,7 @@ function cmdSupersede(oldId, newId, opts = {}) {
   });
   if (!r.ok) return out({ ok: false, error: r.reason });
   const rl = backfillSupersedes(ROOT, {});
-  out({ ok: true, superseded: oldId, by: newId, file: r.file, relink: { changed: rl.changed.length, unchanged: rl.unchanged } });
+  out({ ok: true, superseded: oldId, by: newId, file: r.file, backfill: { changed: rl.changed.length, unchanged: rl.unchanged } });
 }
 
 // 纠正登记（S2-2，2026-11-18）：把「用户纠错」变成可累积信号
@@ -1120,15 +1120,6 @@ function cmdVerify() {
       const days = (Date.now() - statSync(lm).mtimeMs) / 86400000;
       if (days > 7) stale.push(`镜像 ${days.toFixed(1)} 天未更新（maintain 可能未运行）`);
     }
-    // 视图新鲜度（F5 防静默过期，2026-08-16）：current.md 等过期但未刷新 → 显式暴露（事件驱动设计，不自动刷新）
-    if (existsSync(VIEWS_DIR)) {
-      for (const f of readdirSync(VIEWS_DIR).filter(x => x.endsWith(".md"))) {
-        const m = normalize(readFileSync(join(VIEWS_DIR, f), "utf8")).match(/<!-- view: (\S+) \| generatedAt: (\S+) \| expiryDays: (\d+) -->/);
-        if (!m) continue;
-        const age = (Date.now() - new Date(m[2]).getTime()) / 86400000;
-        if (age > +m[3]) stale.push(`视图 ${m[1]} 已过期 ${age.toFixed(1)} 天（蒸馏后 view refresh --all 刷新）`);
-      }
-    }
     // 快照一致性（F6 防静默滞后，2026-08-17）：AGENTS.md 快照段 revision ≠ current-state → 显式暴露（收尾漏跑 update-snapshot 的守卫；只读不自动改）
     const agentsRaw = existsSync(join(ROOT, "AGENTS.md")) ? readFileSync(join(ROOT, "AGENTS.md"), "utf8") : "";
     const snapRev = agentsRaw.match(/<!-- snapshot-start -->[\s\S]*?revision (\d+)/);
@@ -1200,55 +1191,42 @@ function cmdVerify() {
         if (!r.ok) stale.push(`挂载位 ${r.mount}/skills/${r.skill} ${r.detail}`);
       }
     }
-    // 语义索引新鲜度（F9 2026-08-17）：embedding-db/vectors.json 是 embed.js build 的派生索引，
-    //   不在收尾链时可能静默过期（08-16 构建后新条目不在向量里，纯 BM25 不受影响但 hybrid 检索缺新条目）。
-    //   修法：node embed.js build --root <根>（maintain 的 embed 步骤亦覆盖）。
+    // 语义索引新鲜度（F9 2026-08-17）：embedding-db/vectors.json 是 embed.js build 的派生索引。
+    //   2026-12-03：三域实体未向量化时混合检索本就不可用（BM25 基线），只报一条状态，不刷五项噪声。
     try {
       const vp = join(ROOT, "embedding-db", "vectors.json");
+      let domainIds = [];
+      if (existsSync(join(ROOT, "domains")) && memoryDomains) {
+        try { domainIds = memoryDomains.activeDomainDocs(ROOT, () => true, { strict: false }).map(d => String(d.meta?.id || "")).filter(Boolean); } catch {}
+      }
       if (existsSync(vp)) {
         const v = JSON.parse(normalize(readFileSync(vp, "utf8")));
         const vn = Array.isArray(v.entries) ? v.entries.length : Object.keys(v.entries || {}).length;
-        if (v.updatedAt) {
-          const days = (Date.now() - new Date(v.updatedAt).getTime()) / 86400000;
-          if (days > 7) stale.push(`语义索引 ${days.toFixed(1)} 天未更新（embedding-db/vectors.json，跑 embed.js build 重建）`);
+        const vIds = new Set(Object.keys(v.entries || {}));
+        const coveredDomains = domainIds.filter(id => vIds.has(id)).length;
+        if (domainIds.length && coveredDomains < domainIds.length) {
+          stale.push(`语义层未覆盖三域（${coveredDomains}/${domainIds.length} 张；检索走 BM25）——如需混合检索，先重建向量并在冻结题集上做同集对照`);
+        } else {
+          if (v.updatedAt) {
+            const days = (Date.now() - new Date(v.updatedAt).getTime()) / 86400000;
+            if (days > 7) stale.push(`语义索引 ${days.toFixed(1)} 天未更新（embedding-db/vectors.json，跑 embed.js build 重建）`);
+          }
+          if (vn !== entries.length) stale.push(`语义索引条目 ${vn} ≠ 记忆 ${entries.length}（必须逐条覆盖，跑 embed.js build 重建）`);
+          const semantic = semanticHealthForVerify(entries);
+          if (semantic.mode !== "hybrid-ready") stale.push(`语义层 ${semantic.mode}：${semantic.reason || "未满足混合检索条件"}（检索会退化为 BM25）`);
+          try {
+            const cIds = new Set(entries.map(e => e.meta && e.meta.id).filter(Boolean));
+            const ghosts = [...vIds].filter(id => !cIds.has(id));
+            const missingEmb = [...cIds].filter(id => !vIds.has(id));
+            if (ghosts.length) stale.push(`语义索引残魂 ${ghosts.length} 条（向量有卡无）；跑 embed.js build 重建清除`);
+            if (missingEmb.length) stale.push(`语义索引漏嵌 ${missingEmb.length} 条（卡有向量无）；跑 embed.js build 重建`);
+          } catch {}
         }
-        if (vn !== entries.length) stale.push(`语义索引条目 ${vn} ≠ 记忆 ${entries.length}（必须逐条覆盖，跑 embed.js build 重建）`);
-        const semantic = semanticHealthForVerify(entries);
-        if (semantic.mode !== "hybrid-ready") stale.push(`语义层 ${semantic.mode}：${semantic.reason || "未满足混合检索条件"}（检索会退化为 BM25）`);
-        // D11 双向对账（2026-09-28 立，来源 9-27 挑刺 D11）：残魂=向量有卡无（删卡残留）；漏嵌=卡有向量无。
-        try {
-          const vIds = new Set(Object.keys(v.entries || {}));
-          const cIds = new Set(entries.map(e => e.meta && e.meta.id).filter(Boolean));
-          const ghosts = [...vIds].filter(id => !cIds.has(id));
-          const missingEmb = [...cIds].filter(id => !vIds.has(id));
-          if (ghosts.length) stale.push(`语义索引残魂 ${ghosts.length} 条（向量有卡无：${ghosts.slice(0, 3).join(',')}${ghosts.length > 3 ? '…' : ''}；跑 embed.js build 重建清除）`);
-          if (missingEmb.length) stale.push(`语义索引漏嵌 ${missingEmb.length} 条（卡有向量无：${missingEmb.slice(0, 3).join(',')}${missingEmb.length > 3 ? '…' : ''}；跑 embed.js build 重建）`);
-        } catch {}
-      } else {
-        // 2026-11-18：模型在位但向量库缺失时不再静默——显式暴露“语义层没建”。
-        //   原实现只在 vectors.json 存在时才查，导致缺库/缺 onnxruntime 时 verify 一片绿，
-        //   而检索已经静默降级纯 BM25（正是用户最容易被骗的地方）。
-        const mp = join(ROOT, "embedding-db", "models", "model.onnx");
-        if (existsSync(mp)) {
-          const ortOk = existsSync(join(ROOT, "node_modules", "onnxruntime-node", "package.json"));
-          stale.push(ortOk
-            ? "语义索引缺失（模型在位但 embedding-db/vectors.json 不存在，跑 embed.js build 重建）"
-            : "语义层未启用（模型在位但缺 node_modules/onnxruntime-node，检索已静默降级纯 BM25；装依赖，或移走模型以显式降级）");
-        }
-      }
-    } catch {}
-    // 链接图新鲜度（F10 2026-08-17）：links.json 是 link-graph buildLinks 的派生索引，
-    //   与语义索引同理可能静默过期（08-16 构建后新条目无链接关系）。修法：memory-cli.js relink。
-    try {
-      const lp = join(ROOT, "links.json");
-      if (existsSync(lp)) {
-        const l = JSON.parse(normalize(readFileSync(lp, "utf8")));
-        const ln = Array.isArray(l.nodes) ? l.nodes.length : Object.keys(l.nodes || {}).length;
-        if (l.generatedAt) {
-          const days = (Date.now() - new Date(l.generatedAt).getTime()) / 86400000;
-          if (days > 7) stale.push(`链接图 ${days.toFixed(1)} 天未更新（links.json，跑 memory-cli.js relink 重建）`);
-        }
-        if (Math.abs(ln - entries.length) > 3) stale.push(`链接图节点 ${ln} ≠ 记忆 ${entries.length}（偏差>3，跑 memory-cli.js relink 重建）`);
+      } else if (existsSync(join(ROOT, "embedding-db", "models", "model.onnx"))) {
+        const ortOk = existsSync(join(ROOT, "node_modules", "onnxruntime-node", "package.json"));
+        stale.push(ortOk
+          ? "语义索引缺失（模型在位但 embedding-db/vectors.json 不存在，跑 embed.js build 重建）"
+          : "语义层未启用（模型在位但缺 node_modules/onnxruntime-node，检索走 BM25；装依赖，或移走模型以显式降级）");
       }
     } catch {}
     // 领域语言新鲜度（F11 2026-08-17，.context 利用率治理）：CONTEXT.md 超 5 天未回流 → stale。
@@ -1901,11 +1879,6 @@ function cmdJudge() {
   const high = issues.filter(i => i.level === "high");
   out({ dryRun: true, files: files.length, entries, issues: issues.length, high: high.length, low: issues.length - high.length, issues: issues.slice(0, 50), note: "只读证据校验，未写任何文件；人工裁决后自行处理" });
 }
-
-// view：声明式可刷新视图（对齐 Macro ai_projection 思路，事件驱动不轮询）
-// 视图声明在 views/<name>.json（name/description/expiryDays）；渲染产物 views/<name>.md；
-// 刷新时机 = 蒸馏后跑 view refresh --all（事件驱动，无定时任务）
-const VIEWS_DIR = join(ROOT, "views");
 
 function cmdMirror() {
   mkdirSync(BACKUP_DIR, { recursive: true });
