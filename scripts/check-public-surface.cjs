@@ -15,7 +15,6 @@ const PUBLIC_FILES = [
   'SECURITY.md',
   'docs/README.md',
   'DIRECTORY-MAP.md',
-  'HOST-PARADIGM.md',
   'AGENT-BOOTSTRAP.md',
   'AGENT-INSTALL.md',
   'MANUAL.md',

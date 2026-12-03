@@ -174,9 +174,8 @@ try {
   check("matching explicit skill mount passes", !staleContains(result.output, "挂载位 agent"), JSON.stringify(result.output.stale));
   check("matching explicit F20 target passes", !staleContains(result.output, "[F20]"), JSON.stringify(result.output.stale));
 
-  const quota = run("quota").output;
-  check("quota uses explicit injection path", quota.injections?.agentsUser === fs.statSync(paths.userInjection).size);
-  check("quota has no explicit-config errors", !(quota.configErrors || []).some((item) => String(item).includes("host-checks")), JSON.stringify(quota.configErrors));
+  check("verify uses explicit injection path", result.output.injections?.agentsUser === fs.statSync(paths.userInjection).size, JSON.stringify(result.output.injections));
+  check("verify has no explicit-config errors", !staleContains(result.output, "宿主检查配置错误"), JSON.stringify(result.output.stale));
 
   const badConfig = {
     hook: { logDir: "missing-hooks", configPath: "missing-hook-config.json" },
@@ -187,20 +186,13 @@ try {
   };
   json(path.join(ROOT, "host-checks.json"), badConfig);
   result = run("verify");
-  const badQuota = run("quota").output;
   for (const label of ["hook.logDir", "hook.configPath", "transcript.projectsDir", "skillMounts.home", "replyPolicyTargets[0].path", "injection.userFile"]) {
     check(`missing declared ${label} is visible in verify`, staleContains(result.output, label));
-    check(`missing declared ${label} is visible in quota`, (badQuota.configErrors || []).some((item) => String(item).includes(label)));
   }
-  check("verify and quota expose the same declared-path error set",
-    (badQuota.configErrors || []).every((item) => staleContains(result.output, item)),
-    JSON.stringify({ stale: result.output.stale, configErrors: badQuota.configErrors }));
 
   write(path.join(ROOT, "host-checks.json"), "{broken\n");
   result = run("verify");
-  const malformedQuota = run("quota").output;
   check("malformed host-checks.json is visible in verify", staleContains(result.output, "host-checks.json 无法解析"));
-  check("malformed host-checks.json is visible in quota", (malformedQuota.configErrors || []).some((item) => String(item).includes("host-checks.json")));
 
   const missingOverride = path.join(HOST, "missing-policy.md");
   result = run("verify", { CP_REPLY_POLICY_FILE: missingOverride, CP_REPLY_POLICY_NAME: "override" });

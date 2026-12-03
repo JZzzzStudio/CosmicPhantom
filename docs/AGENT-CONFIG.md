@@ -131,7 +131,7 @@ MCP 配置可参考 `templates/` 下与当前环境格式匹配的示例。所�
 ```
 
 - 配置文件中的相对路径相对于 `host-checks.json` 所在目录；环境变量中的相对路径相对于当前工作目录。
-- 未提供实例级 `host-checks.json` 时，宿主检查跳过；显式指定但文件缺失或格式错误时，`verify` 和 `quota` 都会报告全部配置错误。
+- 未提供实例级 `host-checks.json` 时，宿主检查跳过；显式指定但文件缺失或格式错误时，`verify` 会报告全部配置错误。
 - 已提供 `host-checks.json` 但没有任何 `replyPolicyTargets`（也没有 `CP_REPLY_POLICY_FILE`）时，`verify` 会明确提示 F20 未配置门禁派生目标；这不是门禁通过，而是该检查没有目标可比对。
 - 环境变量优先于同名 JSON 配置；空环境变量表示明确关闭该路径，不会回退到 JSON 值。
 - 支持的环境变量：`CP_HOST_CHECKS`、`CP_HOOK_LOG_DIR`、`CP_HOOK_CONFIG`、`CP_CC_PROJECTS`、`CP_SKILL_HOME`、`CP_REPLY_POLICY_FILE`、`CP_REPLY_POLICY_NAME`、`CP_INJECTION_USER_FILE`。

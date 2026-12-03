@@ -183,7 +183,7 @@ console.log("\n[6] 收尾读状态走权威读法");
   ok("wrap-up 委托 current-state.js show", /"current-state\.js"\),\s*"show"/.test(wrap), "未走权威读法");
   ok("wrap-up 处理 invalid 分支", wrap.includes("cur.invalid"), "非法状态未被识别");
   const labels = [...wrap.matchAll(/\b(\d)\/(\d)\b/g)].map((m) => m[0]);
-  ok("步号与实际步数一致（全 /7）", labels.length > 0 && labels.every((l) => l.endsWith("/7")), JSON.stringify([...new Set(labels)]));
+  ok("步号与实际步数一致（全 /6）", labels.length > 0 && labels.every((l) => l.endsWith("/6")), JSON.stringify([...new Set(labels)]));
   // 权威读法在缺文件 / 非法文件时都必须给出可判定的结果，而不是抛裸栈
   const emptyRoot = join(SB, "empty-instance");
   mkdirSync(emptyRoot, { recursive: true });

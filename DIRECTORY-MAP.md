@@ -82,7 +82,7 @@ reply-policy.json
 | `domains/*/memories/ → search/inject` | 三域活跃实体到检索和注入 | 默认只读常驻组合，其余显式访问 | 旧版本经三域入口查证 |
 | `memories/ → index/vectors/links` | 活跃卡到派生层 | 不允许派生层改卡 | 缺失或漂移由 `verify` 报告 |
 | `reply-policy.json → 接入端规则` | 真源同步到副本 | 不允许副本反写 | 同步检查报不一致 |
-| `.context/CONTEXT.md → 文档/规格` | 语义源到消费方 | 消费方不改定义 | 术语冲突由 `context-lint` 报告 |
+| `.context/CONTEXT.md → 文档/规格` | 语义源到消费方 | 消费方不改定义 | 术语冲突由 verify 的 F31 报告 |
 | `work/<slug>/ → 实施/结案` | 在制品到代码和档案 | 代码不反向伪造规格 | 未完成票据不得关闭 |
 | `work/cp-memory-domains/spec.md → 三域实施` | 用户确认的产品边界到候选/记忆/检索规格 | 未批准的 draft 不授权数据迁移 | 域字段、路径或检索越界时规格审查失败 |
 
@@ -96,11 +96,11 @@ reply-policy.json
 
 ### 治理、检索和关系
 
-`audit-due.cjs`、`change-ledger.cjs`、`context-lint.cjs`、`coverage-cards.cjs`、`dates.js`、`decision-cards.js`、`doctor.cjs`、`embed-tokenizer.js`、`embed.js`、`privacy-probe.js`、`update-snapshot.js`、`work.cjs`
+`dates.js`、`decision-cards.js`、`doctor.cjs`、`embed-tokenizer.js`、`embed.js`、`privacy-probe.js`、`update-snapshot.js`
 
 ### 接入、同步和运行配置
 
-`bootstrap.cjs`、`cp-exec.cjs`、`cp-sync.cjs`、`mcp-smoke.cjs`、`precompact-probe.cjs`、`skill-log.cjs`、`skills-sync.js`、`sync-reply-policy.mjs`、`plugin/launcher.cjs`、`scripts/packaging/check-plugin.cjs`、`scripts/packaging/pack-plugin.cjs`、`scripts/packaging/sync-plugin-engine.cjs`
+`bootstrap.cjs`、`cp-sync.cjs`、`mcp-smoke.cjs`、`skills-sync.js`、`sync-reply-policy.mjs`、`plugin/launcher.cjs`、`scripts/packaging/check-plugin.cjs`、`scripts/packaging/pack-plugin.cjs`、`scripts/packaging/sync-plugin-engine.cjs`
 
 ## 📦 当前低频入口与历史入口
 

@@ -224,21 +224,6 @@ try {
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 
-  // ---- F29 技能执行留痕（2026-11-30 补覆盖）：最近留痕不是 distill-conversation → 应报 [F29] ----
-  {
-    const mf = path.join(ROOT, "distilled", "manifest.json");
-    const sf = path.join(ROOT, ".flags", "skill-runs.jsonl");
-    fs.mkdirSync(path.dirname(mf), { recursive: true });
-    fs.mkdirSync(path.dirname(sf), { recursive: true });
-    fs.writeFileSync(mf, JSON.stringify({ lastRun: new Date().toISOString() }, null, 2), "utf8");
-    fs.writeFileSync(sf, JSON.stringify({ skill: "g-selftest-other", at: new Date().toISOString(), sha256: "0".repeat(64) }) + "\n", "utf8");
-    cleanup(() => { fs.rmSync(mf, { force: true }); fs.rmSync(sf, { force: true }); });
-    const v29 = verify();
-    check("F29 技能留痕不符会响", staleWith(v29, "最近技能留痕不是 distill-conversation"), JSON.stringify(v29.stale || []).slice(0, 240));
-    fs.rmSync(mf, { force: true });
-    fs.rmSync(sf, { force: true });
-  }
-
   // ---- 恢复确认：清理后**相对测试前不得新增 stale** ----
   //   2026-09-16 修正判据：原来断言"全静默"——但环境本来就可能带着**正当**的 stale
   //   （如 audit-due 的待查验账：改了关键文件就该红）。绝对静默的前提不成立 → 改为**增量断言**。

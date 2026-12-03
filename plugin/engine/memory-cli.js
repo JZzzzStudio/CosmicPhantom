@@ -16,7 +16,6 @@
  *   maintain                      一站式：index + distill + project-version + mirror
  *   project-version               项目根 .version 更新（ADR-001 层2，收尾/maintain 调用）
  *   stats                         统计 {total, byScope, byStatus, dbBytes}
- *   quota                         注入/记忆各预算点占用一键聚合（身份卡/胶囊双通道/recall/AGENTS 注入/CONTEXT 新鲜度）
  *   expand --memory <条目id|路径> | --session <会话> | --evt <cp-evt锚点> [--bytes N] [--tool-calls]
  *                                 渐进展开（2026-08-31）：L1 命中 → L2 会话上下文 → L3 逐字事件流（核心转发 events.js，只读）
  *   candidate distill-events [--three-domains] [--apply] [--scope S] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--limit N] [--after-id N]
@@ -91,10 +90,6 @@ import { renderStateBlock } from "./lib/state-render.js";
 import { staleStateItems, untrackedStateItems } from "./lib/state-contract.js";
 // CONTEXT 判据叶子是 CJS（消费者跨 CJS/ESM），默认导入再解构，不依赖具名导出探测。
 import contextContract from "./lib/context-contract.cjs";
-// F23 单实现：lib/verify-absorbed.js。沙箱测试可能只复制根文件而不带 lib/，
-//   故用动态导入 + fail-open（缺失时 F23 跳过，不阻塞其他命令）；生产根有 lib，正常。
-let checkAbsorbedLedger = null;
-try { ({ checkAbsorbedLedger } = await import("./lib/verify-absorbed.js")); } catch {}
 // F50/F51 单实现：lib/sync-check.js（同上 fail-open：沙箱只复制根文件时跳过，不阻塞其他命令）
 // 2026-11-18 避坑：cmdVerify 内部已有 `const checkMap = batchValidateCheck()`（条目级校验映射），
 //   直接解构成同名会遮蔽，导致 TypeError: checkMap is not a function。故用别名导入。
@@ -1075,8 +1070,6 @@ function cmdVerify() {
   const entries = listMemoryEntries(MEM_DIR);
   const candidateInfo = auditCandidateLinks(entries);
   let noise = 0, empty = 0, legacy = 0; const bad = [];
-  let workInfo = { exists: false, items: 0, problems: 0 };
-  let coverageInfo = null;
   let pendCount = 0, pendOldest = 0;   // F14 统计随主循环顺带（2026-08-29 复杂度整改：省一遍全量 IO）
   const checkMap = batchValidateCheck();   // 效率优化：批量一次进程（check-all 已条目级，键=id）；失败回退逐条物化
   for (const e of entries) {
@@ -1099,6 +1092,7 @@ function cmdVerify() {
   const drift = idxCount >= 0 && idxCount !== entries.length;
   // 新鲜度（§8.1 #3：守护死亡可感知——写强制停摆时 verify 必须显式暴露）
   const stale = [];
+  let workInfo = { exists: false, items: 0, problems: 0 };
   for (const error of HOST_CHECKS.errors || []) stale.push(`宿主检查配置错误：${error}`);
   try {
     if (existsSync(DAILY_DIR)) {
@@ -1370,31 +1364,6 @@ function cmdVerify() {
         }
       }
     } catch {}
-    // 改进闭环守卫（F23 2026-09-15 立）：用户问「如何让你具备优化能力」→ 定位到系统缺
-    //   「改进输入 → 转化 → 验收」这条链（外部吸收有账本、内部摩擦没账本，且都缺落地验收）。
-    //   两类判据**分开**，不共用超期阈值——把"卡在 Agent"和"卡在用户"混算会互相掩盖：
-    //     ① improvement-ledger 的 `未转化` = 卡在 Agent（我该做没做）→ 阈值 14 天
-    //     ② absorbed-notes 的 `待裁决`   = 卡在用户（等拍板）  → 阈值 30 天（用户节奏）
-    try {
-      const led = join(ROOT, "core", "improvement-ledger.md");
-      if (existsSync(led)) {
-        for (const ln of readFileSync(led, "utf8").split("\n")) {
-          const idm = ln.match(/^\|\s*(I-\d+)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|/);
-          if (!idm) continue;
-          if (!ln.includes("`未转化`")) continue;
-          const days = Math.floor((Date.now() - Date.parse(idm[2])) / 86400000);
-          if (days > 14) stale.push(`改进台账 ${idm[1]} 未转化 ${days} 天（卡在 Agent：转成 hook/守卫/门禁后补证据，或改判否决）`);
-        }
-      }
-    } catch {}
-    try {
-      if (!checkAbsorbedLedger) {
-        if (existsSync(join(ROOT, "core", "absorbed-notes.md"))) stale.push("[F23] 校验实现缺失（lib/verify-absorbed.js），F23 未执行");
-      } else {
-        const abResult = checkAbsorbedLedger(ROOT);
-        if (abResult.stale) stale.push(abResult.stale);
-      }
-    } catch {}
     // 重大改动待查验守卫（F24 2026-09-16，改进台账 I-007 转化）：原"重大改动后主动跑对抗式查验"
     //   是**自觉**（只有"用户说挑刺/蒸馏连动"两个触发），无账可查。改由 audit-due.cjs 在 Stop 链尾
     //   侦测关键文件 mtime → 落 flag；本守卫读 flag 报红，把"我到底跑没跑"变成机器可判。
@@ -1588,29 +1557,6 @@ function cmdVerify() {
       }
     }
   } catch (e) { stale.push("⚠️ [F28] 在制品检查自身失败: " + (e.message || "").slice(0, 60)); }
-  // F29 技能执行留痕（2026-10-28 立，D-11）：技能内容执行了但无机器证据 = 靠自觉。
-  //   判据：manifest.lastRun 晚于最近一条 skill-runs 记录 → 蒸馏已更新却无留痕。
-  try {
-    const mf = join(ROOT, "distilled", "manifest.json");
-    const sf = join(ROOT, ".flags", "skill-runs.jsonl");
-    if (existsSync(mf) && existsSync(sf)) {
-      const manifest = JSON.parse(readFileSync(mf, "utf8").replace(/^\uFEFF/, ""));
-      const lines = readFileSync(sf, "utf8").trim().split("\n").filter(Boolean);
-      let last = null;
-      try { last = JSON.parse(lines[lines.length - 1]); } catch {}
-      const lastRun = Date.parse(manifest.lastRun || "");
-      const lastAt = last ? Date.parse(last.at || "") : NaN;
-      const skillFile = join(ROOT, "skills", "distill-conversation", "SKILL.md");
-      const skillSha = existsSync(skillFile) ? createHash("sha256").update(readFileSync(skillFile)).digest("hex") : null;
-      if (!last || last.skill !== "distill-conversation") {
-        stale.push("[F29] 最近技能留痕不是 distill-conversation（跑 node skill-log.cjs distill-conversation）");
-      } else if (skillSha && last.sha256 !== skillSha) {
-        stale.push("[F29] 留痕的 SKILL.md 版本与当前不一致（重跑 skill-log）");
-      } else if (Number.isFinite(lastRun) && (!Number.isFinite(lastAt) || lastAt < lastRun)) {
-        stale.push(`[F29] 蒸馏 ${String(manifest.lastRun).slice(0, 10)} 已更新但无技能执行留痕（跑 node skill-log.cjs distill-conversation）`);
-      }
-    }
-  } catch (e) { stale.push("⚠️ [F29] 技能留痕检查自身失败: " + (e.message || "").slice(0, 60)); }
   // F30 蒸馏后置守卫（2026-10-28 立，D-12）：manifest / 档案 / 编号三者一致；超 30 天提醒。
   try {
     const mf = join(ROOT, "distilled", "manifest.json");
@@ -1654,22 +1600,6 @@ function cmdVerify() {
       if (bytes > soft) stale.push(`[F31] CONTEXT ${(bytes / 1024).toFixed(1)}KB > ${soft / 1024}KB 软上限——归档历史补记到 distilled/glossary-archive-YYYY-MM.md`);
     }
   } catch (e) { stale.push("⚠️ [F31] CONTEXT 术语检查自身失败: " + (e.message || "").slice(0, 60)); }
-  // F32 事件→卡覆盖率（2026-10-28 立，E-3）：最近 30 天决策行 ≥5 且卡片覆盖 <80% → stale。
-  //   样本 <5 不报（避免小样本噪声）；脚本缺失/异常 fail-open。
-  try {
-    const cov = join(ROOT, "coverage-cards.cjs");
-    if (existsSync(cov) && existsSync(join(ROOT, "daily"))) {
-      const r = spawnSync(NODE_BIN, [cov, "--root", ROOT, "--days", "30", "--json"], { encoding: "utf8", timeout: 30000 });
-      let c = null;
-      try { c = JSON.parse((r.stdout || "").trim()); } catch {}
-      if (c) {
-        coverageInfo = { decisions: c.decisions, covered: c.covered, uncovered: c.uncovered, rate: c.rate };
-        if (Number(c.decisions) >= 5 && c.rate !== null && c.rate < 0.8) {
-          stale.push(`[F32] 决策卡覆盖 ${c.covered}/${c.decisions}（${(c.rate * 100).toFixed(0)}% <80%）——补卡或标记不产卡原因`);
-        }
-      }
-    }
-  } catch (e) { stale.push("⚠️ [F32] 覆盖率检查自身失败: " + (e.message || "").slice(0, 60)); }
   // D3 时效双判据（2026-09-28 立，来源 9-27 挑刺 D3）：无活动时把时效类告警折叠为"休眠态确认"
   //   病根：用户零活动与机制停跑在信号上不可区分（7 条全响→疲劳→真故障淹没）；近 7 天无新事件=正常沉默。
   try {
@@ -1816,7 +1746,7 @@ function cmdVerify() {
   } catch (error) {
     relayInfo = { error: String(error.message || error).slice(0, 120) };
   }
-  out({ auditedAt: new Date().toISOString(), mode: MODE, root: ROOT, domains: domainsInfo, relay: relayInfo, semantic: semanticInfo, total: entries.length, fields: { cards: entries.length, situation: situationCount, entities: entitiesCount, epistemic: epistemicDist, correctionsTop, conflicts: conflictCards.length, conflictIds: conflictCards.slice(0, 5) }, noise, empty, legacy, noiseRate: entries.length ? +(noise / entries.length).toFixed(3) : 0, bad: bad.slice(0, 20), stale, indexDrift: drift, indexHint: drift ? "索引与真源不一致，运行 index 重建" : undefined, absorption, injections, work: workInfo, coverage: coverageInfo, candidates: candidateInfo, sync: syncInfo, map: mapInfo, failopen: failopenInfo, privacy: privacyInfo });
+  out({ auditedAt: new Date().toISOString(), mode: MODE, root: ROOT, domains: domainsInfo, relay: relayInfo, semantic: semanticInfo, total: entries.length, fields: { cards: entries.length, situation: situationCount, entities: entitiesCount, epistemic: epistemicDist, correctionsTop, conflicts: conflictCards.length, conflictIds: conflictCards.slice(0, 5) }, noise, empty, legacy, noiseRate: entries.length ? +(noise / entries.length).toFixed(3) : 0, bad: bad.slice(0, 20), stale, indexDrift: drift, indexHint: drift ? "索引与真源不一致，运行 index 重建" : undefined, absorption, injections, candidates: candidateInfo, sync: syncInfo, work: workInfo, map: mapInfo, failopen: failopenInfo, privacy: privacyInfo });
 }
 
 function cmdDistill(days = 30, dryRun = false) {
@@ -2392,68 +2322,6 @@ function cmdStats() {
   out({ total: entries.length, dailyFiles: dailyCount, byScope, byStatus, byType, buckets: bucketStats(MEM_DIR), dbBytes: existsSync(INDEX_DB) ? statSync(INDEX_DB).size : 0 });
 }
 
-// quota：注入/记忆各预算点占用一键聚合（2026-09-01 优化 #3）
-//   真源分工：身份卡/胶囊（inject 链）= inject.js --report 单实现；hook 胶囊 = resume-context render 实测；
-//   recall = 无查询实测（门禁+状态+术语+最近工作，即新会话开场注入的主体）；AGENTS 注入 = statSync（与 verify 同源）。
-function cmdQuota() {
-  const pct = (b, c) => (c > 0 ? +(b / c * 100).toFixed(1) : 0);
-  const configErrors = [];
-  const measurementErrors = [];
-  const commandFailure = (label, result) => {
-    const detail = String(result?.error?.message || result?.stderr || "").trim().replace(/\s+/g, " ").slice(0, 240);
-    return `${label} 失败${result?.status == null ? "（未启动）" : `（退出码 ${result.status}）`}${detail ? `: ${detail}` : ""}`;
-  };
-  const rep = spawnSync(NODE_BIN, [join(ENGINE_ROOT, "inject.js"), "--report", "--root", ROOT], { encoding: "utf8", timeout: 30000 });
-  let identityCard = { bytes: null, budget: null, util: null, warn: false }, recoveryInject = { bytes: null, budget: null, util: null, warn: false }, memoryBudget = null;
-  try {
-    if (rep.status !== 0 || rep.error) throw new Error(commandFailure("inject --report", rep));
-    const j = JSON.parse((rep.stdout || "").trim());
-    if (!j.identityCard || !j.recovery || !j.memory || !Number.isFinite(j.identityCard.bytes) || !Number.isFinite(j.identityCard.budget) || !Number.isFinite(j.recovery.bytes) || !Number.isFinite(j.recovery.budget) || !Number.isFinite(j.memory.budget)) throw new Error("缺少完整预算字段");
-    identityCard = { bytes: j.identityCard.bytes, budget: j.identityCard.budget, util: pct(j.identityCard.bytes, j.identityCard.budget), warn: !!j.identityCard.warn };
-    recoveryInject = { bytes: j.recovery.bytes, budget: j.recovery.budget, util: pct(j.recovery.bytes, j.recovery.budget), warn: !!j.recovery.warn };
-    memoryBudget = j.memory.budget;
-    if ((j.configErrors || []).length) configErrors.push(...j.configErrors);
-  } catch (error) {
-    measurementErrors.push(`${commandFailure("inject --report", rep)}: ${error.message}`);
-  }
-  const hook = spawnSync(NODE_BIN, [join(ENGINE_ROOT, "resume-context.js"), "render", "--root", ROOT], { encoding: "utf8", timeout: 30000 });
-  let recoveryHook = { bytes: null, budget: recoveryInject.budget, util: null };
-  if (hook.status === 0 && hook.error == null && typeof hook.stdout === "string") {
-    const bytes = Buffer.byteLength(hook.stdout);
-    recoveryHook = { bytes, budget: recoveryInject.budget, util: recoveryInject.budget == null ? null : pct(bytes, recoveryInject.budget) };
-  } else measurementErrors.push(commandFailure("resume-context render", hook));
-  const rec = spawnSync(NODE_BIN, [join(ENGINE_ROOT, "memory-cli.js"), "recall", "--bytes", "5000", "--root", ROOT], { encoding: "utf8", timeout: 30000 });
-  let recall = { bytes: null, budget: null, util: null, truncated: false };
-  try {
-    if (rec.status !== 0 || rec.error) throw new Error(commandFailure("memory-cli recall", rec));
-    const j = JSON.parse((rec.stdout || "").trim());
-    if (!Number.isFinite(j.bytes) || !Number.isFinite(j.budget)) throw new Error("缺少 bytes/budget 字段");
-    recall = { bytes: j.bytes, budget: j.budget, util: pct(j.bytes, j.budget), truncated: !!j.truncated };
-  } catch (error) {
-    measurementErrors.push(`${commandFailure("memory-cli recall", rec)}: ${error.message}`);
-  }
-  const injections = { agentsWs: 0, agentsUser: 0, replyPolicy: 0, total: 0 };
-  const hostConfigErrors = HOST_CHECKS.errors || [];
-  try {
-    const userInjection = explicitUserInjectionPath();
-    for (const [k, p] of [["agentsWs", join(ROOT, "AGENTS.md")], ["agentsUser", userInjection], ["replyPolicy", join(ROOT, "reply-policy.json")]]) {
-      if (p && existsSync(p)) injections[k] = statSync(p).size;
-    }
-    injections.total = injections.agentsWs + injections.agentsUser + injections.replyPolicy;
-  } catch {}
-
-  let contextDays = null;
-  try { contextDays = +((Date.now() - statSync(join(ROOT, ".context", "CONTEXT.md")).mtimeMs) / 86400000).toFixed(1); } catch {}
-  const warnings = [];
-  if (identityCard.warn) warnings.push("身份卡接近预算");
-  if (recoveryInject.warn) warnings.push("恢复胶囊（inject）接近预算");
-  if (recoveryHook.bytes > recoveryHook.budget * 0.9) warnings.push("恢复胶囊（hook）接近预算");
-  if (recall.truncated || recall.util > 90) warnings.push("recall 开场注入接近/已达预算");
-  if (injections.agentsUser > 12000) warnings.push("agentsUser 超 12KB 软上限");
-  if (injections.total > 20000) warnings.push("注入总量超 20KB");
-  out({ ok: measurementErrors.length === 0, identityCard, recoveryInject, recoveryHook, recall, memorySegmentBudget: memoryBudget, injections, context: { daysSinceWrite: contextDays, staleAtDays: 5 }, configErrors: [...configErrors, ...hostConfigErrors], measurementErrors, warnings, note: "口径统一：胶囊双通道均读 inject.config.json recoveryBytes；宿主路径只来自显式配置；warn 线 90%。recall 口径 = 新会话开场注入主体（无查询实测）；测量失败不会以 0 计入。" });
-}
-
 function cmdImport(fromDir) {
   if (!fromDir || !existsSync(fromDir)) return out({ imported: 0, error: "来源目录不存在" });
   const files = readdirSync(fromDir).filter(f => f.endsWith(".md"));
@@ -2675,7 +2543,6 @@ switch (cmd) {
     if (args[1] !== "report") out({ ok: false, error: "用法: compatibility report [--details]" });
     else cmdCompatibility(args.slice(2));
     break;
-  case "quota": cmdQuota(); break;
   case "confirm": cmdConfirm(args.slice(args.indexOf("confirm") + 1)); break;
   case "dedup": cmdDedup(args.slice(args.indexOf("dedup") + 1)); break;
   case "organize": cmdOrganize(args.slice(args.indexOf("organize") + 1)); break;
@@ -2735,5 +2602,5 @@ switch (cmd) {
   case "import": cmdImport(get("--from")); break;
   case "supersede": cmdSupersede(args[1], args[2], { preview: args.includes("--preview"), rollback: args.includes("--rollback"), asConflict: args.includes("--as-conflict") }); break;
   case "correct": cmdCorrect(args[1], get("--note")); break;
-  default: out({ usage: "search|add|log|inject|current|resume|reply-check|arrival-check|index|verify|distill|maintain|stats|quota|import|events|expand|ref-hunt|judge|feedback" });
+  default: out({ usage: "search|add|log|inject|current|resume|reply-check|arrival-check|index|verify|distill|maintain|stats|import|events|expand|ref-hunt|judge|feedback" });
 }
