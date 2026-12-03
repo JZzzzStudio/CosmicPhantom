@@ -96,7 +96,7 @@ reply-policy.json
 
 ### 治理、检索和关系
 
-`dates.js`、`decision-cards.js`、`doctor.cjs`、`embed-tokenizer.js`、`embed.js`、`privacy-probe.js`、`update-snapshot.js`
+`audit-due.cjs`、`cp-exec.cjs`、`dates.js`、`decision-cards.js`、`doctor.cjs`、`embed-tokenizer.js`、`embed.js`、`privacy-probe.js`、`update-snapshot.js`、`work.cjs`
 
 ### 接入、同步和运行配置
 
