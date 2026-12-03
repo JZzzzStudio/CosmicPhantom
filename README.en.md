@@ -31,6 +31,10 @@
 | Corrections fight the old answer | Corrections bind to the current version and retire the old one |
 | No idea why the agent said that | Every result expands to its source |
 
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="Cosmic Phantom demo: 13 checks" width="80%">
+</p>
+
 ## What it solves
 
 Long-running agents lose context, drift in summaries, and keep stale conclusions alive. CP does not just store more; it separates memory into three layers with explicit boundaries:

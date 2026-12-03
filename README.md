@@ -31,6 +31,10 @@
 | 记错了只能反复纠正 | 纠错绑定当前版本，旧版本停止参与检索 |
 | 说不清 Agent 为什么这么答 | 每个结果都能展开到来源 |
 
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="Cosmic Phantom demo: 13 checks" width="80%">
+</p>
+
 ## 它解决什么问题
 
 长期使用 Agent 的人都会遇到同一组问题：上下文窗口会丢，摘要会漂，临时说法会被当成决定，旧结论会继续误导新任务。
