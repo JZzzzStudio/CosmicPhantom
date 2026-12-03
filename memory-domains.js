@@ -335,7 +335,8 @@ export function listMemorySummaries(root, options = {}) {
       state: version.state,
       version: version.version,
       summary: String(version.content || "").replace(/\s+/g, " ").slice(0, 160),
-      source_ref: entity.source?.source_ref || null,
+      source_ref: sourceRefOf(entity),
+      source_kind: entity.source?.kind || null,
       created_at: entity.created_at,
       updated_at: entity.updated_at,
     });
@@ -618,6 +619,14 @@ export function activateDirect(root, options = {}) {
 
 function currentVersion(entity) { return entity.versions.find(version => version.memory_id === entity.current_memory_id) || null; }
 
+function sourceRefOf(entity) {
+  const source = entity.source || {};
+  if (typeof source.source_ref === "string" && source.source_ref) return source.source_ref;
+  if (source.legacy_id) return `legacy:${source.legacy_id}`;
+  if (source.legacy_source) return `legacy-source:${source.legacy_source}`;
+  return null;
+}
+
 function originalEventRef(entity) {
   const ref = entity.source?.source_ref;
   return /^events\.db:cp-evt-v2:[a-f0-9]{32}$/.test(ref) ? ref : null;
@@ -703,7 +712,7 @@ export function searchMemories(root, options = {}) {
     results.push({
       memory_id: version.memory_id, entity_id: entity.entity_id, version: version.version,
       content: version.content, primary_domain: entity.primary_domain, domains: [...entity.domains],
-      scope: entity.scope, state: version.state, source: entity.source, score: query ? query.split(/\s+/).filter(token => version.content.toLocaleLowerCase().includes(token)).length : 0,
+      scope: entity.scope, state: version.state, source: entity.source, source_ref: sourceRefOf(entity), source_kind: entity.source?.kind || null, score: query ? query.split(/\s+/).filter(token => version.content.toLocaleLowerCase().includes(token)).length : 0,
     });
   }
   results.sort((a, b) => Number(b.primary_domain === requested) - Number(a.primary_domain === requested) || b.score - a.score || a.memory_id.localeCompare(b.memory_id));
@@ -734,7 +743,7 @@ export function activeDomainDocs(root, accepts = () => true, options = {}) {
     const meta = {
       id: version.memory_id, created: version.created_at, status: "🟢当前", scope: entity.scope, title,
       lane: "domain", domain: entity.primary_domain, domains: [...entity.domains], type: entity.primary_domain,
-      entity_id: entity.entity_id, state: version.state, source: entity.source, candidate_id: entity.candidate_id,
+      entity_id: entity.entity_id, state: version.state, source: entity.source, source_ref: sourceRefOf(entity), source_kind: entity.source?.kind || null, candidate_id: entity.candidate_id,
       original_event_ref: originalEventRef(entity),
     };
     const raw = `---\nid: ${meta.id}\ncreated: ${meta.created}\nstatus: ${meta.status}\nscope: ${meta.scope}\ntitle: ${title}\ndomain: ${meta.domain}\nlane: domain\n---\n\n${version.content}`;
