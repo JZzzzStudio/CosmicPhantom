@@ -20,6 +20,7 @@
 | `eval/` | 评测 | 冻结题集、跑分器、指标和外部数据清单 | 记忆数据、参数、数据集 | 评测报告、质量闸 | 题集冻结；运行结果不入代码仓 |
 | `lib/` | 引擎 | 可复用的校验、同步和 fail-open 模块；`state-render.js` 是状态渲染的唯一实现 | 根命令输入 | CLI、MCP、测试 | 当前实现 |
 | `plugin/` | 引擎 | 通用型 Agent 插件清单、启动器、配置状态和适配器契约 | 引擎代码、用户命令 | 插件生命周期、配置向导、打包器 | 可独立打包；不含实例数据 |
+| `npm/` | 发布入口 | 独立 npm 包：把已存在的实例注册到宿主，并做启动校验 | 实例根、宿主选择 | 标准安装器 `add-mcp` | 只含安装器；不含实例数据 |
 | `schemas/` | 引擎 | 插件、实例和适配器契约 | 当前协议 | 校验器、打包器、测试 | 当前实现 |
 | `candidates/` | 数据 | 旧版候选兼容层；三域未归类候选另存 `candidates/unclassified/` | 旧候选入口、三域 CLI | 审阅、确认或拒绝 | 旧布局保持兼容；三域迁移关闭 |
 | `domains/` | 数据 | 三域候选、活跃实体和分级 README | 三域 API/CLI、用户确认 | 默认常驻组合、显式域检索 | 新旧协议并存 |
@@ -110,6 +111,12 @@ reply-policy.json
 - `migrate-monthly.js`：一次性迁移旧单卡到月度分桶。
 - `pack-bundle.cjs`：私有继承/迁移工具，会读取本机宿主配置与广泛实例状态；不是通用插件打包器，通用打包用 `pack-plugin.cjs`。
 - `pack-<host>.cjs` / `install-<host>.cjs`：特定接入端的独立交付逻辑，不是 CP 核心真源；具体名称只在实现和历史档案中保留。
+
+### `npm/`：MCP 发布入口
+
+- `npm/cli.cjs`：`install` / `status` / `remove` / `verify`；写前备份、只合并 `cosmic-phantom`、写后回读、实拉探针。
+- 宿主矩阵由 `add-mcp` 维护，不在本仓逐家硬编码；不支持的宿主明确报错。
+- 本地验收：`cd npm && npm install && npm test`；打包：`npm pack`。
 
 ### `scripts/legacy/`：历史复现
 

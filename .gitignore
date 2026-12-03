@@ -71,3 +71,6 @@ WHERE.txt
 # External benchmark data and temporary runs
 eval/external/data/
 eval/external/sandbox/
+
+# 发布入口的本地打包产物
+npm/*.tgz

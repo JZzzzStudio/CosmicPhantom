@@ -1,0 +1,39 @@
+{
+  "name": "cosmic-phantom",
+  "version": "3.1.0",
+  "description": "Installer for Cosmic Phantom: register the local-first memory MCP server with your coding agent.",
+  "license": "MIT",
+  "type": "commonjs",
+  "bin": {
+    "cosmic-phantom": "cli.cjs"
+  },
+  "files": [
+    "cli.cjs",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "add-mcp": "^2.6.1"
+  },
+  "scripts": {
+    "test": "node test/install-test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JZzzzStudio/CosmicPhantom.git"
+  },
+  "homepage": "https://github.com/JZzzzStudio/CosmicPhantom",
+  "bugs": {
+    "url": "https://github.com/JZzzzStudio/CosmicPhantom/issues"
+  },
+  "keywords": [
+    "cosmic-phantom",
+    "mcp",
+    "mcp-installer",
+    "agent-memory",
+    "memory",
+    "local-first"
+  ]
+}
