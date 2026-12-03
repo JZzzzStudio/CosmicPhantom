@@ -201,4 +201,4 @@ node --experimental-sqlite memory-cli.js auth login   --repo <owner/repo> --owne
 
 ## License
 
-引擎代码采用 MIT。个人实例数据不随代码仓公开分发。
+引擎代码采用 MIT。个人实例数据、私有仓库和未公开的实例内容不随代码仓分发。

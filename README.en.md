@@ -197,4 +197,4 @@ Write commands, MCP write tools, and data sync then verify a local grant bound t
 
 ## License
 
-MIT for the engine code. Personal instance data is not distributed.
+MIT for the engine code. Personal instance data, private repositories, and unpublished instance content are not distributed.
