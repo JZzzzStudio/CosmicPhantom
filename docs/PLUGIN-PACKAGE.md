@@ -18,9 +18,7 @@ plugin-package/
 
 > **真源位置（2026-12-01 更新）**：三域迁移后，活跃记忆的主体在 `domains/<project|preference|knowledge>/memories/*.json`，`memories/*.md` 只余少量留守旧卡。凡「保留用户数据」的承诺与保护清单都必须点名 `domains/`，只写 `memories/` 等于漏掉真源。
 >
-> 已按此口径对齐的三处：`plugin/launcher.cjs` 的 `uninstall` / `upgrade` 保留承诺；`scripts/packaging/install-bundle.cjs` 的 `PROTECT`（并含 `candidates`、`data`、`work`）；`scripts/packaging/check-plugin.cjs` 的 `FORBIDDEN_DIR`（原本已含 `domains`）。
->
-> 落地器的保护判定**先于**「目标文件是否已存在」：升级模式下真源目录整棵不碰，既不覆盖也不新增——把源机独有的卡塞进目标机会产生没有对应 `events.db` 事件的悬空来源锚点，并绕过 `cp-sync` 的先拉后推纪律。全新机（fresh）例外，数据必须全量落地。验收见 `tests/lander-data-guard-test.mjs`。
+> 已对齐两处：`plugin/launcher.cjs` 的 `uninstall` / `upgrade` 保留承诺；`scripts/packaging/check-plugin.cjs` 的 `FORBIDDEN_DIR` 已含 `domains`。
 
 ## 配置而非安装
 
@@ -119,7 +117,6 @@ P0 使用目录包作为可验证交付物；压缩归档、GitHub Release、签
 | 身份连续 | 重挂后 `instanceId` 与卸载前一致 |
 | 摄取恢复 | 重挂并启用后同一来源幂等（0 新增 1 跳过），且适配器不得直写活跃记忆 |
 
-`tests/lander-data-guard-test.mjs` 另验继承包落地器：upgrade 模式真源整棵不碰（含新增拦截）、fresh 模式数据全量落地、引擎代码照常更新。两者都不替代真实宿主/分发器验收。
 
 
 ## MCP 发布入口（2026-12-03）

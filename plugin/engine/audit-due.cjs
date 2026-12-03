@@ -49,7 +49,6 @@ const KEY_FILES = [
   'record-delivery-test.cjs',
   // 继承包链路（2026-09-19 补入 —— 原清单**漏了它们**，而这两个恰恰是「在新机上跑一次、错了不好回头」的东西；
   //   2026-09-19 那轮 7 条缺陷全出在这里，却因为不在表内而**没有任何守卫要求重挑刺**。与"audit-due 自己在表内"同理）
-  'scripts/packaging/install-bundle.cjs', 'scripts/packaging/pack-bundle.cjs',
   // 宪法层（改了必须重挑刺）
   // 注：AGENTS.md **刻意不收**——它每轮收尾被 update-snapshot 自动重写（revision 一变就写），
   //   收进去会导致"每次收尾后 F24 必红"= 永久狼来了（2026-09-16 沙箱证伪：跑一次快照刷新 → due:true）。

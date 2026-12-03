@@ -26,7 +26,6 @@ const REQUIRED = [
   "core/reply-style.md",
   "candidates.js",
   "resources/mcp-server/index.js",
-  "scripts/packaging/install-bundle.cjs",
   "eval/external/manifest-check.cjs",
 ];
 

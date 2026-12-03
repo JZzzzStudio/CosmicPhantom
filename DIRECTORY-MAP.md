@@ -107,9 +107,7 @@ reply-policy.json
 
 ### `scripts/packaging/`：当前安装和打包
 
-- `install-bundle.cjs`：继承包落地器，默认 dry-run，`--apply` 才写入。
 - `migrate-monthly.js`：一次性迁移旧单卡到月度分桶。
-- `pack-bundle.cjs`：私有继承/迁移工具，会读取本机宿主配置与广泛实例状态；不是通用插件打包器，通用打包用 `pack-plugin.cjs`。
 - `pack-<host>.cjs` / `install-<host>.cjs`：特定接入端的独立交付逻辑，不是 CP 核心真源；具体名称只在实现和历史档案中保留。
 
 ### `npm/`：MCP 发布入口
@@ -150,7 +148,6 @@ reply-policy.json
 - `docs/ARCHITECTURE.md`：数据模型、不变量和守卫映射。
 - `docs/AGENT-CONFIG.md`：接入配置契约，不绑定具体 Agent 产品。
 - `AGENT-BOOTSTRAP.md` / `AGENT-INSTALL.md`：接手和安装步骤。
-- `docs/legacy/`：历史安装、升级和验证文档，不是当前入口。
 
 ## 🔐 Git 与数据边界
 
