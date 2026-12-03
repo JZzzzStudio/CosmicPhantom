@@ -74,3 +74,6 @@ eval/external/sandbox/
 
 # 发布入口的本地打包产物
 npm/*.tgz
+
+# 发布校验文件
+npm/*.tgz.sha256
