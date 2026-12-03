@@ -120,3 +120,14 @@ P0 使用目录包作为可验证交付物；压缩归档、GitHub Release、签
 | 摄取恢复 | 重挂并启用后同一来源幂等（0 新增 1 跳过），且适配器不得直写活跃记忆 |
 
 `tests/lander-data-guard-test.mjs` 另验继承包落地器：upgrade 模式真源整棵不碰（含新增拦截）、fresh 模式数据全量落地、引擎代码照常更新。两者都不替代真实宿主/分发器验收。
+
+
+## MCP 发布入口（2026-12-03）
+
+配置层单独发布为 `npm/` 包（`npx cosmic-phantom`）：
+
+- `install --root <实例> --agent <id>`：写前备份、只合并 `cosmic-phantom`、写后回读、实拉 17 工具校验
+- `status` / `remove` / `verify`：同一条命令可查、可撤、可复验
+- 宿主矩阵交给标准安装器 `add-mcp`（25 个），不在 CP 内逐家硬编码；不支持的宿主明确报错
+- 安装完成后必须彻底重启宿主；已存在的会话不会热加载 MCP
+- 该包只包含安装器，不携带实例数据；`npm test` 25 项，`npm pack` 后 tarball 安装已实测

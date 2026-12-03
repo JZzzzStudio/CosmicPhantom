@@ -48,6 +48,23 @@ npx cosmic-phantom status --root <实例目录> --agent <agent-id>
 npx cosmic-phantom remove --root <实例目录> --agent <agent-id>
 ```
 
+## 安全与回滚
+
+- 写配置前先备份到 `<配置>.bak-<时间戳>`
+- 只合并 `mcpServers.cosmic-phantom`，其他服务器原样保留
+- 写后回读；如果宿主配置里读不到 `cosmic-phantom`，自动用备份回滚
+- `remove` 同样先备份，并保留其他服务器
+
+## 发布
+
+```bash
+cd npm
+npm install
+npm test
+npm pack          # 生成 tarball
+npm publish --access public   # 需要 npm 凭据，未执行
+```
+
 ## 重启
 
 MCP 配置在宿主启动时加载。安装完成后必须**彻底退出宿主并重新启动**；已存在的会话不会热加载。新会话里再检查工具列表。

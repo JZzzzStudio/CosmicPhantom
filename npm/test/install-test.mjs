@@ -59,6 +59,16 @@ ok("移除后 status 未安装", after.status === 1 && after.json?.agents?.[0]?.
 const afterConfig = JSON.parse(readFileSync(configPath, "utf8"));
 ok("移除后保留其他服务器", Boolean(afterConfig?.mcpServers?.other));
 
+console.log("[2b] 多宿主矩阵（同一命令写两份配置）");
+const multiWork = mkdtempSync(join(tmpdir(), "cp-install-multi-"));
+const multi = run(["install", "--root", root, "--agent", "claude-code", "--agent", "cursor", "--local", "--cwd", multiWork, "--json"]);
+ok("多宿主 install 退出 0", multi.status === 0, JSON.stringify(multi.json).slice(0, 300));
+ok("claude-code 配置存在", existsSync(join(multiWork, ".mcp.json")));
+ok("cursor 配置存在", existsSync(join(multiWork, ".cursor", "mcp.json")), "cursor 本地配置缺失");
+const multiRemove = run(["remove", "--root", root, "--agent", "claude-code", "--agent", "cursor", "--local", "--cwd", multiWork, "--json"]);
+ok("多宿主 remove 成功", multiRemove.status === 0, JSON.stringify(multiRemove.json).slice(0, 200));
+rmSync(multiWork, { recursive: true, force: true });
+
 console.log("[3b] dry-run 不落盘");
 const dryWork = mkdtempSync(join(tmpdir(), "cp-install-dry-"));
 const dry = run(["install", "--root", root, "--agent", "claude-code", "--local", "--cwd", dryWork, "--dry-run", "--json"]);
