@@ -65,7 +65,7 @@ function writeState(instanceRoot, patch, event = "state-update") {
   fs.appendFileSync(p.lifecycle, JSON.stringify({ at: next.lastTransition, event, from: previous.effectiveState || null, to: next.effectiveState, desiredState: next.desiredState, version: next.installedVersion }) + "\n", "utf8");
   return next;
 }
-function writeConfig(instanceRoot, patch, pluginVersion = "3.1.0") {
+function writeConfig(instanceRoot, patch, pluginVersion = "1.0.1") {
   const p = ensureInstance(instanceRoot);
   const previous = readJson(p.config, {});
   const next = { ...DEFAULT_CONFIG, ...previous, ...patch, schemaVersion: 1 };

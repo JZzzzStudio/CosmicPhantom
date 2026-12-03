@@ -42,6 +42,6 @@ function configureInstance(instanceRoot, options = {}) {
   //   buildConfigInput 是纯函数（只吃 options），提前调用无副作用依赖。
   const patch = buildConfigInput(options);
   ensureInstance(instanceRoot);
-  return writeConfig(instanceRoot, patch, options.pluginVersion || "3.1.0");
+  return writeConfig(instanceRoot, patch, options.pluginVersion || "1.0.1");
 }
 module.exports = { ADAPTERS, buildConfigInput, configureInstance, parseAdapters, readConfig };

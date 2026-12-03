@@ -1,6 +1,6 @@
 {
   "name": "cosmic-phantom",
-  "version": "3.1.0",
+  "version": "1.0.1",
   "description": "Installer for Cosmic Phantom: register the local-first memory MCP server with your coding agent.",
   "license": "MIT",
   "type": "commonjs",

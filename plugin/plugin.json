@@ -4,7 +4,7 @@
   "displayName": "Cosmic Phantom",
   "kind": "generic-agent-plugin",
   "description": "通用型 Agent 插件：本地优先、可回放、可审计的记忆引擎。",
-  "version": "3.1.0",
+  "version": "1.0.1",
   "runtime": {
     "node": ">=22.5.0"
   },

@@ -12,6 +12,7 @@ const NODE = process.execPath;
 const LAUNCHER = join(ROOT, "plugin", "launcher.cjs");
 const CHECK = join(ROOT, "scripts", "packaging", "check-plugin.cjs");
 const PACK = join(ROOT, "scripts", "packaging", "pack-plugin.cjs");
+const PLUGIN_VERSION = JSON.parse(readFileSync(join(ROOT, "plugin", "plugin.json"), "utf8")).version;
 const TMP = mkdtempSync(join(tmpdir(), "cp-plugin-p0-"));
 const INSTANCE = join(TMP, "instance");
 const EVENT_INSTANCE = join(TMP, "event-instance");
@@ -108,18 +109,18 @@ try {
   check("packaging preserves recovery state while a stale lock is present", blockedByStaleLock.status !== 0 && lastJson(blockedByStaleLock).code === "PACKAGE_BUSY" && existsSync(`${INTERRUPT_OUTPUT_OLD}.cp-transaction.json`) && readdirSync(TMP).some((name) => name.startsWith(`.${INTERRUPT_OUTPUT_OLD.split(/[\\/]/).pop()}.cp-backup-`)));
   rmSync(`${INTERRUPT_OUTPUT_OLD}.cp-lock`, { force: true });
   const recoveredOldMove = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", INTERRUPT_OUTPUT_OLD], OUTSIDE_CWD);
-  check("packaging recovers when interrupted before new package switch", recoveredOldMove.status === 0 && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_OLD, "plugin.json"), "utf8")).version === "3.1.0" && !existsSync(`${INTERRUPT_OUTPUT_OLD}.cp-transaction.json`));
+  check("packaging recovers when interrupted before new package switch", recoveredOldMove.status === 0 && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_OLD, "plugin.json"), "utf8")).version === PLUGIN_VERSION && !existsSync(`${INTERRUPT_OUTPUT_OLD}.cp-transaction.json`));
   mkdirSync(EMPTY_OUTPUT, { recursive: true });
   const interruptedEmpty = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", EMPTY_OUTPUT], OUTSIDE_CWD, { CP_PACK_INTERRUPT_PHASE: "after-old-move" });
   const emptyMoveResult = lastJson(interruptedEmpty);
   check("packaging records an empty output directory in an interrupted transaction", interruptedEmpty.status === 3 && emptyMoveResult.code === "PACKAGE_INTERRUPTED" && !existsSync(EMPTY_OUTPUT) && existsSync(`${EMPTY_OUTPUT}.cp-transaction.json`));
   const recoveredEmpty = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", EMPTY_OUTPUT], OUTSIDE_CWD);
-  check("packaging recovers and replaces an interrupted empty output directory", recoveredEmpty.status === 0 && JSON.parse(readFileSync(join(EMPTY_OUTPUT, "plugin.json"), "utf8")).version === "3.1.0" && !existsSync(`${EMPTY_OUTPUT}.cp-transaction.json`));
+  check("packaging recovers and replaces an interrupted empty output directory", recoveredEmpty.status === 0 && JSON.parse(readFileSync(join(EMPTY_OUTPUT, "plugin.json"), "utf8")).version === PLUGIN_VERSION && !existsSync(`${EMPTY_OUTPUT}.cp-transaction.json`));
   const interruptedAbsent = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", ABSENT_OUTPUT], OUTSIDE_CWD, { CP_PACK_INTERRUPT_PHASE: "after-new-move" });
   const absentMoveResult = lastJson(interruptedAbsent);
   check("packaging records an initially absent output in its transaction", interruptedAbsent.status === 3 && absentMoveResult.code === "PACKAGE_INTERRUPTED" && existsSync(`${ABSENT_OUTPUT}.cp-transaction.json`));
   const recoveredAbsent = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", ABSENT_OUTPUT], OUTSIDE_CWD);
-  check("packaging recovers an initially absent output after interruption", recoveredAbsent.status === 0 && JSON.parse(readFileSync(join(ABSENT_OUTPUT, "plugin.json"), "utf8")).version === "3.1.0" && !existsSync(`${ABSENT_OUTPUT}.cp-transaction.json`));
+  check("packaging recovers an initially absent output after interruption", recoveredAbsent.status === 0 && JSON.parse(readFileSync(join(ABSENT_OUTPUT, "plugin.json"), "utf8")).version === PLUGIN_VERSION && !existsSync(`${ABSENT_OUTPUT}.cp-transaction.json`));
   const invalidTransactionPackage = runAt(PACK, ["--source", OLD_SOURCE, "--out", INVALID_TX_OUTPUT], OUTSIDE_CWD);
   const invalidTransactionHash = hashFile(join(INVALID_TX_OUTPUT, "checksums.json"));
   writeFileSync(`${INVALID_TX_OUTPUT}.cp-transaction.json`, "{broken", "utf8");
@@ -135,9 +136,9 @@ try {
   check("packaging recreates a valid prior package for the second recovery window", oldPackageAgain.status === 0 && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_NEW, "plugin.json"), "utf8")).version === "3.0.9");
   const interruptedNewMove = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", INTERRUPT_OUTPUT_NEW], OUTSIDE_CWD, { CP_PACK_INTERRUPT_PHASE: "after-new-move" });
   const newMoveResult = lastJson(interruptedNewMove);
-  check("packaging leaves a recoverable transaction after new package switch", interruptedNewMove.status === 3 && newMoveResult.code === "PACKAGE_INTERRUPTED" && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_NEW, "plugin.json"), "utf8")).version === "3.1.0" && existsSync(`${INTERRUPT_OUTPUT_NEW}.cp-transaction.json`));
+  check("packaging leaves a recoverable transaction after new package switch", interruptedNewMove.status === 3 && newMoveResult.code === "PACKAGE_INTERRUPTED" && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_NEW, "plugin.json"), "utf8")).version === PLUGIN_VERSION && existsSync(`${INTERRUPT_OUTPUT_NEW}.cp-transaction.json`));
   const recoveredNewMove = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", INTERRUPT_OUTPUT_NEW], OUTSIDE_CWD);
-  check("packaging recovers when interrupted after new package switch", recoveredNewMove.status === 0 && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_NEW, "plugin.json"), "utf8")).version === "3.1.0" && !existsSync(`${INTERRUPT_OUTPUT_NEW}.cp-transaction.json`));
+  check("packaging recovers when interrupted after new package switch", recoveredNewMove.status === 0 && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_NEW, "plugin.json"), "utf8")).version === PLUGIN_VERSION && !existsSync(`${INTERRUPT_OUTPUT_NEW}.cp-transaction.json`));
   check("package excludes instance data", !existsSync(join(PACKAGE, "events.db")) && !existsSync(join(PACKAGE, "memories")));
   const packageInstance = join(TMP, "package-instance");
   let r = run(join(PACKAGE, "launcher.cjs"), ["configure", "--instance", packageInstance, "--apply", "--non-interactive", "--adapter", "manual"]);
@@ -252,7 +253,7 @@ try {
   const upgradeResult = lastJson(r);
   check("upgrade preflight leaves package replacement to the distributor", r.status === 2 && upgradeResult.code === "UPGRADE_PACKAGE_READY" && existsSync(join(upgradeResult.backup, "upgrade.json")) && instanceFiles.every((file, index) => hashFile(file) === beforeReadyUpgrade[index]));
   r = run(LAUNCHER, ["status", "--instance", syncInstance]);
-  check("old plugin remains usable after upgrade preflight", r.status === 0 && lastJson(r).plugin.version === "3.1.0" && lastJson(r).state.effectiveState === "enabled");
+  check("old plugin remains usable after upgrade preflight", r.status === 0 && lastJson(r).plugin.version === PLUGIN_VERSION && lastJson(r).state.effectiveState === "enabled");
 
   const mountedRoot = join(TMP, "plugin-mount");
   const mountedPackage = join(mountedRoot, "current");
@@ -301,7 +302,7 @@ try {
   check("isolated distribution rehearsal restores the previous package", r.status === 0 && lastJson(r).code === "HEALTHY" && lastJson(r).checks?.manifest === true);
   r = runAt(join(mountedPackage, "launcher.cjs"), ["status", "--instance", mountedInstance], OUTSIDE_CWD);
   const restoredMounted = lastJson(r);
-  check("package rollback rehearsal preserves instance data and cursor", r.status === 0 && restoredMounted.plugin.version === "3.1.0" && restoredMounted.state.effectiveState === "enabled" && mountedDataFiles.every((file, index) => hashFile(file) === mountedBeforeFailure[index]));
+  check("package rollback rehearsal preserves instance data and cursor", r.status === 0 && restoredMounted.plugin.version === PLUGIN_VERSION && restoredMounted.state.effectiveState === "enabled" && mountedDataFiles.every((file, index) => hashFile(file) === mountedBeforeFailure[index]));
   writeFileSync(mountedSource, [
     JSON.stringify({ id: "mounted-1", type: "user", content: "mounted package event", ts: "2026-11-23T00:00:00Z" }),
     JSON.stringify({ id: "mounted-2", type: "assistant", content: "event after package restore", ts: "2026-11-23T00:00:01Z" }),
