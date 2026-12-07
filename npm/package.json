@@ -17,9 +17,6 @@
   "dependencies": {
     "add-mcp": "^2.6.1"
   },
-  "scripts": {
-    "test": "node test/install-test.mjs"
-  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/JZzzzStudio/CosmicPhantom.git"

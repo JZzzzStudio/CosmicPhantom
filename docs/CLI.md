@@ -94,7 +94,6 @@ npx cosmic-phantom remove  --root <实例> --agent <agent-id>
 ```bash
 npm test
 npm run test:memory-domains
-npm run installer:test
 ```
 
-`npm test` 是引擎全量回归；`installer:test` 会安装 npm 包依赖并跑安装器验收。
+`npm test` 覆盖记忆确认、纠错后的检索、隐私和插件升级保护。

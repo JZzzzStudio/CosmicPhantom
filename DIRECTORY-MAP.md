@@ -28,10 +28,10 @@
 | `memories/` | 数据 | 旧版用户确认后的活跃记忆真源；三域活跃实体不写入这里 | 旧候选确认、受控写入 | 旧检索、注入、MCP | 受控演化；不由派生层覆盖 |
 | `pro/` | 数据/档案 | 审计、设计、评测和技术报告 | 实测结果、决策 | 人读证据和历史追溯 | 实例档案层；不作为运行输入 |
 | `resources/` | 引擎 | MCP 服务和资源入口 | CP 核心模块 | Agent 接入端 | 当前实现 |
-| `scripts/` | 引擎/遗留 | 当前插件打包、校验、迁移和 `verify-relay.mjs` 接力验收；`legacy/` 仅历史脚本 | 仓库和实例参数 | 插件包、迁移、诊断、验收入口 | 当前与遗留必须分开 |
+| `scripts/` | 引擎/遗留 | 当前插件打包、校验和迁移；`legacy/` 仅历史脚本 | 仓库和实例参数 | 插件包、迁移、诊断、验收入口 | 当前与遗留必须分开 |
 | `skills/` | 引擎 | CP 核心技能真源 | 规则、流程和任务经验 | 接入端技能挂载 | 当前技能；副本必须可对账 |
 | `templates/` | 引擎 | 接入配置、规格、票据和报告模板 | 当前协议和占位符 | 新机配置、`work/` 制品 | 当前模板；不得保留废止规则 |
-| `tests/` | 测试 | 当前回归和故障注入；`legacy/` 为退役链 | 引擎、临时沙箱 | 通过/失败证据 | 当前测试纳入默认链；遗留显式运行 |
+| `tests/` | 测试 | 记忆确认、检索纠错、隐私和升级保护 | 引擎、临时沙箱 | 通过/失败证据 | 不依赖旧接入端 |
 | `tools/` | 运行态/大件 | 便携运行时、模型辅助和系统工具 | Release 或本机安装 | 引擎命令 | 可重新下载；不入代码仓 |
 | `work/` | 数据/在制品 | 当前规格和实施票据真源 | 用户确认、需求澄清 | 实施、测试、结案档案 | 完成后归档到 `.closed/` |
 | `work/cp-memory-domains/` | 数据/规格 | 三域记忆分区与跨域生命周期规格 | 用户确认的域、作用域、归类与 README 边界 | 实施与验收 | 常驻域已接入默认检索与注入，旧数据须显式迁移 |
@@ -114,7 +114,7 @@ reply-policy.json
 
 - `npm/cli.cjs`：`install` / `status` / `remove` / `verify`；写前备份、只合并 `cosmic-phantom`、写后回读、实拉探针。
 - 宿主矩阵由 `add-mcp` 维护，不在本仓逐家硬编码；不支持的宿主明确报错。
-- 本地验收：`cd npm && npm install && npm test`；打包：`npm pack`。
+- 在 `npm/` 下运行 `npm pack` 打包。
 
 ### `scripts/legacy/`：历史复现
 
@@ -123,11 +123,11 @@ reply-policy.json
 - `legacy/hosts/<integration>/`：退役接入适配器；具体名称只保留在档案和实现目录中。
 - `packaging/`：旧 USB、升级和迁移通道，禁止作为当前安装入口。
 
-对应历史回归测试在 `tests/legacy/`，不纳入默认 `npm test`；显式运行只代表历史兼容，不代表当前生产入口。
+退役脚本不参加本版验收。要复查旧测试，请查对应的历史提交。
 
 ## 🧪 测试与评测边界
 
-- `npm test`：候选链、首条记忆演示、三域与兼容路径、核心运行时、MCP、检索、同步、隐私和恢复测试。
+- `npm test`：验证候选确认、来源与隐私边界、纠错后不再返回旧记忆，以及插件升级保护。
 - `npm run demo:memory`：从空实例演示事件入账、候选确认、默认检索、来源展开和纠错。
 - `npm run test:memory-domains`：验证三域 API/CLI 的授权门、数据布局、域可见性和纠错。
 - `node tests/domain-write-guards-test.mjs`：在临时实例验证预览失效、确认中断恢复、纠错补验与直写审计。
@@ -135,7 +135,6 @@ reply-policy.json
 - `npm run test:privacy-egress` 在临时实例验证打包版的来源撤回、派生记忆隐藏、导出及重放。
 - `npm run plugin:test`：通用插件清单、配置、生命周期、数据保留和标准事件幂等测试。
 - `npm run plugin:check` / `npm run plugin:pack`：插件包校验和可分发目录包生成。
-- `tests/legacy/`：旧接入端、旧 watcher 和旧打包链测试。
 - `eval/golden-*.json`、`eval/procedural-set.json`：可提交的冻结题集。
 - `eval/eval-retrieval.js`、`eval/*-run.mjs`：可重跑评测器。
 - `eval/external/data/`：外部数据下载目录，按 `eval/external/manifest.json` 校验；不入 Git。

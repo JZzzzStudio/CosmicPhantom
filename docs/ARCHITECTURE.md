@@ -63,7 +63,6 @@ current-state.json ← 接力状态（revision 防覆盖）
   → 查询：current-state show/render、decisions list/tag
 ```
 
-- 命令：`verify:relay` 一次跑完 R1–R5；没有 project 子命令。
 - 守卫：F6 快照一致性、`OMISSION_UNREPORTED`、`DECISION_IN_RESIDENT`。
 
 ## 3. 关键模块
@@ -116,7 +115,7 @@ current-state.json ← 接力状态（revision 防覆盖）
 ## 6. 扩展点（加东西时照这个来）
 
 1. **新接入端**：写 `<host>-adapter.js`，落稳定来源身份；在 `hosts.json` 注册；在 `sources.json` 声明；跑 `coverage` 对齐。
-2. **新守卫**：写进 `verify`，配故障注入用例（`tests/` 或 guard-selftest）；在 `AGENT-CONFIG.md` §5 加一行对照表。
+2. **新守卫**：写进 `verify`，配故障注入用例（`tests/`）；在 `AGENT-CONFIG.md` §5 加一行对照表。
 3. **新 MCP 工具**：只做转发，不复制业务校验；工具描述里写清参数白名单。
 4. **新评测题集**：放 `eval/`，跑 `suite-lock accept` 冻结；基线写 `baseline-history.jsonl`。
 
