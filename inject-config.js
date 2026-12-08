@@ -9,6 +9,8 @@ export const DEFAULT_INJECT_CONFIG = Object.freeze({
   memoryTop: 2,
   memoryBytes: 1200,
   warnAt: 0.9,
+  alwaysInject: [],
+  alwaysInjectBytes: 6000,
 });
 
 function positiveInteger(value, fallback) {
@@ -31,6 +33,8 @@ export function loadInjectConfig(root) {
       memoryTop: positiveInteger(raw.memoryTop, DEFAULT_INJECT_CONFIG.memoryTop),
       memoryBytes: positiveInteger(raw.memoryBytes, DEFAULT_INJECT_CONFIG.memoryBytes),
       warnAt: ratio(raw.warnAt, DEFAULT_INJECT_CONFIG.warnAt),
+      alwaysInject: Array.isArray(raw.alwaysInject) ? raw.alwaysInject.filter((id) => typeof id === "string" && id.trim()).map((id) => id.trim()) : [],
+      alwaysInjectBytes: positiveInteger(raw.alwaysInjectBytes, DEFAULT_INJECT_CONFIG.alwaysInjectBytes),
       source: file,
       errors: [],
     };

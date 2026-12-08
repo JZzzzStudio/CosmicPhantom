@@ -344,22 +344,93 @@ export function listMemorySummaries(root, options = {}) {
   return rows.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || a.entity_id.localeCompare(b.entity_id));
 }
 
+function legacyActiveDocuments(root) {
+  const dir = join(root, "memories");
+  if (!existsSync(dir)) return [];
+  const allows = sourceVisibility(root);
+  const rows = [];
+  for (const relative of readdirSync(dir, { recursive: true })) {
+    const name = String(relative).split(/[\/]/).pop();
+    if (!name || name.startsWith(".") || !name.endsWith(".md")) continue;
+    let text = "";
+    try { text = readFileSync(join(dir, relative), "utf8").replace(/^\uFEFF/, ""); } catch { continue; }
+    for (const block of text.split("§§§")) {
+      if (!block.trim().startsWith("---")) continue;
+      const match = block.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+      if (!match) continue;
+      const meta = {};
+      for (const line of match[1].split(/\r?\n/)) {
+        const pair = line.match(/^([A-Za-z_]+):\s*(.+)$/);
+        if (pair) meta[pair[1]] = pair[2].trim();
+      }
+      if (meta.status && !meta.status.includes("当前")) continue;
+      if (!allows(meta.source, meta.scope || "global")) continue;
+      const body = match[2].trim();
+      if (!body) continue;
+      rows.push({
+        id: meta.id || name.replace(/\.md$/, ""), domain: null, scope: meta.scope || "global",
+        kind: null, content: body, tokens: comparisonTokens(body),
+      });
+    }
+  }
+  return rows;
+}
+
+function comparisonText(value) {
+  return String(value || "").normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, " ").trim();
+}
+
+function comparisonTokens(value) {
+  const text = comparisonText(value);
+  // 中文按单字集合比较：短句里“使用/不要”这类词频差异不应让近似句直接失配。
+  const cjk = [...text].filter((ch) => /[㐀-鿿]/u.test(ch));
+  const latin = text.match(/[a-z0-9_]+/g) || [];
+  return new Set([...cjk, ...latin]);
+}
+
+function tokenSimilarity(left, right) {
+  if (!left.size || !right.size) return 0;
+  let overlap = 0;
+  for (const token of left) if (right.has(token)) overlap += 1;
+  return overlap / (left.size + right.size - overlap);
+}
+
 export function listCandidates(root, options = {}) {
   const requested = options.review_status;
   if (requested !== undefined && requested !== "all" && !REVIEW_STATUSES.includes(requested)) fail("review_status 不支持: " + requested, "REVIEW_STATUS_INVALID");
   const sort = options.sort || "created";
   if (!["created", "updated", "domain", "status"].includes(sort)) fail("sort 不支持: " + sort, "SORT_INVALID");
   const records = new Map();
+  const contents = new Map();
   const byContent = new Map();
   const bySource = new Map();
+  let activeDocs = [];
+  try { activeDocs = activeDomainDocs(root, () => true, { strict: false }); } catch {}
+  const activeIndex = activeDocs.map((doc) => ({
+    id: doc.meta.id,
+    domain: doc.meta.domain,
+    scope: doc.meta.scope,
+    kind: doc.meta.kind,
+    content: doc.body || "",
+    tokens: comparisonTokens(doc.body || ""),
+  })).concat(legacyActiveDocuments(root));
+  const activeByContent = new Map();
+  for (const doc of activeIndex) {
+    const key = comparisonText(doc.content);
+    if (!activeByContent.has(key)) activeByContent.set(key, []);
+    activeByContent.get(key).push(doc.id);
+  }
+  // 大队列不做 O(n²) 近似比较：保留精确重复、同来源冲突和活跃卡完全相同，避免列表卡死。
+  let qualityLimited = false;
   const allows = sourceVisibility(root);
   for (const path of candidateRecords(root)) {
     const candidate = readJson(path), status = reviewStatus(candidate);
-    if (!allows(candidate.source?.source_ref, candidate.scope)) continue;
+    const sourceRef = candidate.source?.source_ref || candidate.source_ref || null;
+    if (!allows(sourceRef, candidate.scope)) continue;
     if (requested && requested !== "all" && requested !== status) continue;
     if (!requested && status !== "pending") continue;
-    const hash = candidate.content_sha256 || null;
-    const sourceRef = candidate.source?.source_ref || null;
+    // 旧候选没有 content_sha256；读取时按正文回退，避免旧/新同文候选互相看不到。
+    const hash = candidate.content_sha256 || (candidate.content ? sha256(candidate.content) : null);
     if (hash) {
       if (!byContent.has(hash)) byContent.set(hash, []);
       byContent.get(hash).push(candidate.candidate_id);
@@ -368,6 +439,7 @@ export function listCandidates(root, options = {}) {
       if (!bySource.has(sourceRef)) bySource.set(sourceRef, []);
       bySource.get(sourceRef).push({ id: candidate.candidate_id, hash });
     }
+    contents.set(candidate.candidate_id, { id: candidate.candidate_id, content: candidate.content || "", tokens: comparisonTokens(candidate.content), kind: candidate.kind || null, scope: candidate.scope });
     records.set(candidate.candidate_id, {
       candidate_id: candidate.candidate_id, state: candidate.state, review_status: status,
       kind: candidate.kind || null,
@@ -377,11 +449,45 @@ export function listCandidates(root, options = {}) {
       content_sha256: hash,
     });
   }
+  qualityLimited = records.size > 300;
   for (const item of records.values()) {
-    item.duplicate_of = (byContent.get(item.content_sha256) || []).filter((id) => id !== item.candidate_id);
+    const self = contents.get(item.candidate_id);
+    const exact = (byContent.get(item.content_sha256) || []).filter((id) => id !== item.candidate_id);
+    const activeDuplicate = [...(self ? activeByContent.get(comparisonText(self.content)) || [] : [])];
+    const activeNear = [], activeConflict = [];
+    if (self && !qualityLimited) {
+      for (const doc of activeIndex) {
+        if (doc.scope !== self.scope) continue;
+        if (item.primary_domain && doc.domain && doc.domain !== item.primary_domain) continue;
+        if (self.kind && doc.kind && self.kind !== doc.kind) continue;
+        if (activeDuplicate.includes(doc.id)) continue;
+        const similarity = tokenSimilarity(self.tokens, doc.tokens);
+        if (similarity >= 0.8) activeNear.push(doc.id);
+        else if (similarity >= 0.55) activeConflict.push(doc.id);
+      }
+    }
+    item.duplicate_of_active = [...new Set(activeDuplicate)];
+    item.possible_duplicate_of_active = [...new Set(activeNear)].filter((id) => !item.duplicate_of_active.includes(id));
+    item.possible_conflict_with_active = [...new Set(activeConflict)].filter((id) => !item.duplicate_of_active.includes(id) && !item.possible_duplicate_of_active.includes(id));
+    if (qualityLimited) item.quality_limited = true;
+    const near = [], possibleConflict = [];
+    if (self && !qualityLimited) {
+      for (const other of records.values()) {
+        if (other.candidate_id === item.candidate_id) continue;
+        const peer = contents.get(other.candidate_id);
+        if (!peer || peer.kind !== self.kind || peer.scope !== self.scope) continue;
+        if (String(peer.content).trim() === String(self.content).trim()) continue;
+        const similarity = tokenSimilarity(self.tokens, peer.tokens);
+        if (similarity >= 0.8) near.push(other.candidate_id);
+        else if (similarity >= 0.55) possibleConflict.push(other.candidate_id);
+      }
+    }
+    item.duplicate_of = exact;
+    item.possible_duplicate_of = [...new Set(near)].filter((id) => !exact.includes(id));
     item.conflict_with = (bySource.get(item.source_ref) || [])
       .filter((other) => other.id !== item.candidate_id && other.hash !== item.content_sha256)
       .map((other) => other.id);
+    item.possible_conflict_with = [...new Set(possibleConflict)].filter((id) => !exact.includes(id) && !item.conflict_with.includes(id));
   }
   const cmp = {
     created: (a, b) => String(a.created_at).localeCompare(String(b.created_at)) || a.candidate_id.localeCompare(b.candidate_id),
@@ -743,7 +849,7 @@ export function activeDomainDocs(root, accepts = () => true, options = {}) {
     const meta = {
       id: version.memory_id, created: version.created_at, status: "🟢当前", scope: entity.scope, title,
       lane: "domain", domain: entity.primary_domain, domains: [...entity.domains], type: entity.primary_domain,
-      entity_id: entity.entity_id, state: version.state, source: entity.source, source_ref: sourceRefOf(entity), source_kind: entity.source?.kind || null, candidate_id: entity.candidate_id,
+      entity_id: entity.entity_id, state: version.state, kind: entity.kind || null, source: entity.source, source_ref: sourceRefOf(entity), source_kind: entity.source?.kind || null, candidate_id: entity.candidate_id,
       original_event_ref: originalEventRef(entity),
     };
     const raw = `---\nid: ${meta.id}\ncreated: ${meta.created}\nstatus: ${meta.status}\nscope: ${meta.scope}\ntitle: ${title}\ndomain: ${meta.domain}\nlane: domain\n---\n\n${version.content}`;

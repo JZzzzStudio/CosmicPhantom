@@ -135,6 +135,7 @@ export function topicKey(doc) {
 // CLI 短进程零影响（缓存至多命中一次）。检索层只读消费 docs，不 mutate，共享引用安全。
 let docsCache = null;
 export function loadMemoryDocs(memoryDir) {
+  recordCall("retrieval.loadDocs");   // P1-06-5 同族：原只记 fallback 不记 call，分母恒 0
   let files;
   try {
     files = listMemoryFiles(memoryDir).map(p => { const st = statSync(p); return { path: p, mtimeMs: st.mtimeMs, size: st.size }; });
@@ -163,6 +164,26 @@ export function loadMemoryDocs(memoryDir) {
   docsCache = { memoryDir, files, docs };
   return docs;
 }
+
+// 字段加权（2026-12-04，用户确认「做 1」）：标题单独算一份 BM25 分再加权。
+// 实测不达标（同集，heldout 8 题）：MRR .8333→.75、nDCG .6399→.5377；
+//   H-03/H-08 的正确答案被「标题词面命中但正文不相关」的文档挤下去。
+// 结论：默认关闭（0）。待办排序问题改用结构化视图解决，不靠通用检索调权。
+// 复现：CP_TITLE_WEIGHT=2 node eval/eval-retrieval.js --bm25-only --set heldout
+const titleTokenCache = new WeakMap();
+function titleTokensOf(doc) {
+  let cached = titleTokenCache.get(doc);
+  if (cached) return cached;
+  const metaTitle = String(doc.meta?.title || "").replace(/^#+\s*/, "").trim();
+  const firstLine = (String(doc.body || doc.raw || "").split("\n").find(line => line.trim()) || "").replace(/^#+\s*/, "").trim();
+  cached = tokenize(metaTitle || firstLine);
+  titleTokenCache.set(doc, cached);
+  return cached;
+}
+const TITLE_WEIGHT = (() => {
+  const v = Number(process.env.CP_TITLE_WEIGHT);
+  return Number.isFinite(v) && v >= 0 ? v : 0;
+})();
 
 function tfScore(queryTokens, docTokens) {
   const freq = {};
@@ -253,6 +274,46 @@ export function intentOf(query) {
   return null;
 }
 
+// 查询扩展：只做小范围、可解释的中文同义/近义映射，不引入模型。
+// 扩展词只参与排序加权，不参与准入闸，避免扩大误召回。
+const QUERY_ALIASES = {
+  "提问": ["问题", "问", "询问"],
+  "澄清": ["提问", "问题", "确认"],
+  "数量": ["一个", "几个", "多少", "次数"],
+  "形式": ["方式", "格式", "选项"],
+  "约定": ["规则", "偏好", "约定"],
+  "偏好": ["喜好", "习惯"],
+  "禁止": ["不要", "不得", "禁用"],
+  "备份": ["快照", "复制"],
+  "发布": ["上线", "推送"],
+  "改写": ["措辞", "说法"],
+};
+
+function expandedQueryTokens(query) {
+  const text = String(query || "").toLowerCase();
+  const tokens = [];
+  for (const [key, values] of Object.entries(QUERY_ALIASES)) {
+    if (!text.includes(key.toLowerCase())) continue;
+    for (const value of values) {
+      tokens.push(...tokenize(value));
+    }
+  }
+  return [...new Set(tokens)];
+}
+
+function expandedBigrams(query) {
+  const text = String(query || "").toLowerCase();
+  const bigrams = [];
+  for (const [key, values] of Object.entries(QUERY_ALIASES)) {
+    if (!text.includes(key.toLowerCase())) continue;
+    for (const value of values) {
+      const chars = [...value];
+      for (let i = 0; i + 1 < chars.length; i += 1) bigrams.push(chars[i] + chars[i + 1]);
+    }
+  }
+  return bigrams;
+}
+
 export function scoreMemoryDocs(query, docs, options = {}) {
   const queryTokens = tokenize(query);
   // 意图词并入切分（P1-2）：否定/禁令意图词（不碰/禁用等）切字后参与 BM25——
@@ -264,10 +325,13 @@ export function scoreMemoryDocs(query, docs, options = {}) {
   const pool = filterDocs(docs, options);
   if (!pool.length) return [];
   const useBm25 = pool.length >= 10;
+  const expansionTokens = options.queryExpansion === false ? [] : expandedQueryTokens(query);
+  const expansionBigrams = options.queryExpansion === false ? [] : expandedBigrams(query);
   const df = {};
   let avgLen = 0;
   for (const doc of pool) for (const token of new Set(doc.tokens)) df[token] = (df[token] || 0) + 1;
   if (useBm25) avgLen = pool.reduce((sum, doc) => sum + doc.tokens.length, 0) / pool.length;
+  const avgTitleLen = pool.reduce((sum, doc) => sum + titleTokensOf(doc).length, 0) / pool.length || 1;
   const queryText = String(query).toLowerCase();
   // 检索准入闸（S1-1，2026-11-18）：中文单字 BM25 会把「今天/什么/怎么」这类功能字当信号，
   // 导致库里无答案时仍返回高分卡（黄金集 G-009 实测 16.27 落在正常区间 15–34）。
@@ -292,6 +356,7 @@ export function scoreMemoryDocs(query, docs, options = {}) {
     if (COMMON_BIGRAMS.has(bg)) continue;
     qBigrams.add(bg);
   }
+  const allBigrams = new Set([...qBigrams, ...expansionBigrams]);
   const applyBoost = options.applyBoost !== false;
   // 规则类提权（2026-11-19，票 28）：问「怎么做/步骤/流程」时，type=规则 的卡 ×1.15。
   //   只影响排序，不改变命中集合；非流程类查询不受影响（fail-open）。
@@ -301,20 +366,32 @@ export function scoreMemoryDocs(query, docs, options = {}) {
   const intentWords = Array.isArray(options.intentWords) ? options.intentWords : null;
   const intentFactor = Number(options.intentFactor) || 1.3;
   return pool.map(doc => {
-    const baseScore = useBm25
+    const titleTokens = titleTokensOf(doc);
+    const titleScore = TITLE_WEIGHT > 0 && titleTokens.length
+      ? (useBm25 ? bm25Score(queryTokens, titleTokens, df, pool.length, avgTitleLen) : tfScore(queryTokens, titleTokens)) * TITLE_WEIGHT
+      : 0;
+    const lexicalScore = (useBm25
       ? bm25Score(queryTokens, doc.tokens, df, pool.length, avgLen)
-      : tfScore(queryTokens, doc.tokens);
+      : tfScore(queryTokens, doc.tokens)) + titleScore;
+    const expansionScore = expansionTokens.length && useBm25
+      ? bm25Score(expansionTokens, doc.tokens, df, pool.length, avgLen) * 0.35
+      : 0;
+    const baseScore = lexicalScore + expansionScore;
     const contentHit = contentQueryTokens.filter(t => doc.tokens.includes(t)).length;
+    const expansionHit = expansionTokens.filter((t) => doc.tokens.includes(t)).length;
     const distinctiveHit = [...distinctive].filter((t) => doc.tokens.includes(t)).length;
     const bigramHit = qBigrams.size === 0 ? true : [...qBigrams].some((bg) => doc.raw.includes(bg));
+    const expansionBigramHit = expansionBigrams.length > 0 && expansionBigrams.some((bg) => doc.raw.includes(bg));
+    const bigramCount = allBigrams.size === 0 ? 0 : [...allBigrams].filter((bg) => doc.raw.includes(bg)).length;
+    const bigramCoverage = allBigrams.size === 0 ? 1 : bigramCount / allBigrams.size;
     const boosted = applyBoost && tagsOf(doc.meta).some(tag => isBoostEligibleTag(tag) && queryText.includes(tag.toLowerCase()));
     const legacy = statusOf(doc.meta).includes("过去") || tagsOf(doc.meta).some(tag => tag.toLowerCase() === "legacy");
     const intentHit = !!(intentWords && intentWords.some(w => doc.raw.includes(w)));
     const ruleType = String((doc.meta && doc.meta.type) || "").includes("规则");
     const procFactor = Number(process.env.CP_PROC_FACTOR || 1.5);
     const score = baseScore * (boosted ? 1.5 : 1) * (applyLegacyPenalty && legacy ? 0.5 : 1) * (intentHit ? intentFactor : 1) * (proceduralBoost && ruleType ? procFactor : 1);
-    return { ...doc, baseScore, score, boosted, intentHit, contentHit, distinctiveHit, bigramHit, status: statusOf(doc.meta) };
-  }).filter(doc => doc.baseScore > 0 && (!gateActive || (doc.contentHit >= gateMin && doc.distinctiveHit >= distinctiveMin && doc.bigramHit))).sort(compareRanked);
+    return { ...doc, baseScore, score, boosted, intentHit, contentHit, expansionHit, distinctiveHit, bigramHit, expansionBigramHit, bigramCount, bigramCoverage, queryContentCount: contentQueryTokens.length, status: statusOf(doc.meta) };
+  }).filter(doc => doc.baseScore > 0 && (!gateActive || ((doc.contentHit + (expansionTokens.length ? doc.expansionHit : 0)) >= gateMin && (doc.distinctiveHit + (expansionTokens.length ? doc.expansionHit : 0)) >= distinctiveMin && (doc.bigramHit || doc.expansionBigramHit) && (allBigrams.size < 8 || doc.bigramCoverage >= 0.1)))).sort(compareRanked);
 }
 
 // 折叠 + 截断 + 结果映射（retrieveMemories / retrieveMemoriesHybrid 共用尾部，行为与原实现逐字一致）
@@ -340,6 +417,14 @@ function finalizeRanked(ranked, options, matchedCount) {
   const abstainOn = options.abstain === true;
   // 2026-11-19（票 16 校准）：只有「完全没证据」才弃权；low_coverage 是「有材料但首名优势小」，
   //   照旧返回结果并保留 verdict，避免把高分但同分接近的正常查询误杀（实测 G-003/H-05/H-08）。
+  // 2026-12-03：D-13「貌似相关」仍以 13.16 分返回结果；D-12 低覆盖也返回。
+  //   在显式 --abstain 下增加低分边界：极低分答案不算答案；低覆盖且分数不高时也不硬编。
+  //   阈值只在冻结题集上校准，不改变默认、不带 --abstain 的调用方。
+  const topRanked = Array.isArray(ranked) && ranked.length ? ranked[0] : null;
+  const topScore = Number(topRanked?.score || 0);
+  const longQuery = Number(topRanked?.queryContentCount || 0) >= 8;
+  // 长查询 + 低分 + 多候选：不改结果，只把 verdict 降为 low_coverage，提醒调用方这不是强证据。
+  if (verdict === "answerable" && longQuery && topScore < 15 && ranked.length > 1) verdict = "low_coverage";
   if (abstainOn && verdict === "no_evidence") {
     return { results: [], matched: 0, total: 0, folded: 0, verdict, nearest, ...(options.hybridMarker ? { hybrid: true } : {}) };
   }
@@ -394,6 +479,9 @@ export function visibleLegacyEntries(root, entries) {
 //   否则 cardsDigest / 覆盖校验永远对不上，混合检索静默退化为纯 BM25。
 //   此前三域迁移后建库仍只读 memories/，而检索侧已合并 domains/ → 297 条向量对 1 张旧卡。
 export function mergeDomainDocs(legacyDocs, options) {
+  // P0（2026-12-09）：旧 memories/ 月报 lane 已封存，不再参与默认读取；唯一真源=三域活跃卡（AUTHORITY）。
+  //   传入 legacyDocs 一律置空；域模块缺失/异常时 fail-open 返回空集并计数（旧 lane 不再兜底）。
+  legacyDocs = [];
   if (options.root) {
     const scope = options.scope ?? (options.domain || options.crossDomain || options.cross_domain ? "workspace" : undefined);
     legacyDocs = visibleLegacyEntries(options.root, legacyDocs)
@@ -401,6 +489,9 @@ export function mergeDomainDocs(legacyDocs, options) {
   }
   if (!options.root || options.domainMode === "off" || process.env.CP_DOMAIN_AWARE === "0") return { docs: legacyDocs };
   if (!existsSync(join(options.root, "domains"))) return { docs: legacyDocs };
+  // P1-06-5（2026-12-07）：进入域合并路径即记一次 call，与 fallback 配对。
+  //   原实现只记 fallback 不记 call → calls 恒 0、F56 报“计数不一致”（11-28 旧账根因）。
+  recordCall("retrieval.domain");
   if (!residentDomainDocs) { recordFallback("retrieval.domain", "module-missing"); return { docs: legacyDocs, domainFallback: { reason: "module-missing" } }; }
   try {
     const loaded = residentDomainDocs(options.root, options);
@@ -474,9 +565,16 @@ export async function retrieveMemoriesHybrid(query, options = {}) {
   try {
     const memoryDir = options.memoryDir ? resolve(String(options.memoryDir)) : null;
     if (!memoryDir) { recordFallback("retrieval.hybrid", "memory-dir-missing"); return null; }   // 显式传了 docs 但没有 memoryDir → 无法定位向量库，回退纯 BM25
+    // 向量层未就绪时不加载 embed.js：模型文件缺失直接按「向量层关闭」记账，不再抛模块异常（2026-12-08）。
+    const embedDir = join(memoryDir, "..", "embedding-db");
+    if (!existsSync(join(embedDir, "models", "model.onnx")) || !existsSync(join(embedDir, "models", "vocab.txt"))) {
+      recordFallback("retrieval.hybrid", "vector-layer-off"); return null;
+    }
     // 懒加载 embed.js：避免模块环（embed.js 依赖本文件的 loadMemoryDocs）
-    const { modelAvailable, loadVectorStore, embedText, vectorStoreCompatible } = await import("./embed.js");
-    if (!modelAvailable(memoryDir)) { recordFallback("retrieval.hybrid", "model-missing"); return null; }
+    let embed;
+    try { embed = await import("./embed.js"); } catch { recordFallback("retrieval.hybrid", "vector-layer-off"); return null; }
+    const { modelAvailable, loadVectorStore, embedText, vectorStoreCompatible } = embed;
+    if (!modelAvailable(memoryDir)) { recordFallback("retrieval.hybrid", "vector-layer-off"); return null; }
     const store = loadVectorStore(memoryDir);
     if (!store || !store.entries || !Object.keys(store.entries).length) { recordFallback("retrieval.hybrid", "vector-store-missing"); return null; }
     const legacyDocs = options.docs || loadMemoryDocs(options.memoryDir);

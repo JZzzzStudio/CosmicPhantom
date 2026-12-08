@@ -24,7 +24,7 @@
  * 检索链与 search 命令同口径：retrieveMemoriesHybrid → 回退 retrieveMemories（fail-open）。
  * 真源只读：本脚本零写入，可随时跑；改库/改检索链后重跑，作为验收门槛。
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { retrieveMemories, retrieveMemoriesHybrid, mergeDomainDocs, loadMemoryDocs } from "../memory-retrieval.js";
@@ -58,10 +58,40 @@ let cases = only ? gold.cases.filter(c => only.includes(c.id)) : gold.cases;
 for (const c of cases) {
   if (c.expect_keyword) c.expect = Array.isArray(c.expect_keyword) ? c.expect_keyword : [c.expect_keyword];
 }
+// 旧卡号 → 活跃实体号（只映射 active；归档锚点保持原样，如实失败）
+const ANCHOR_MAP = legacyAnchorMap(ROOT);
+for (const c of cases) {
+  if (Array.isArray(c.expect)) c.expect = c.expect.map(exp => ANCHOR_MAP.get(String(exp)) || exp);
+}
+
+// 2026-12-07：黄金集锚点写于三域迁移前，用的是旧卡号 20260811-0054 这类 legacy_id。
+//   迁移后结果 id 是实体 id，评测若不做旧号→实体号映射，会把命中全判成 miss（黄金集假红）。
+//   只映射仍然 active 的实体；归档/缺失的锚点保持原样，让它们如实失败（题集该重定基）。
+function legacyAnchorMap(root) {
+  const map = new Map();
+  for (const domain of ["project", "preference", "knowledge"]) {
+    const dir = join(root, "domains", domain, "memories");
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith(".json")) continue;
+      try {
+        const entity = JSON.parse(readFileSync(join(dir, name), "utf8"));
+        const version = (entity.versions || []).find(v => v.memory_id === entity.current_memory_id)
+          || (entity.versions || [])[entity.versions.length - 1];
+        if (!version || version.state !== "active") continue;
+        if (entity.source?.legacy_id) map.set(String(entity.source.legacy_id), entity.entity_id);
+      } catch {}
+    }
+  }
+  return map;
+}
 
 function isMatch(r, exp) {
   if (Array.isArray(exp)) return exp.some(e => isMatch(r, e));
   if (r.id === exp || (r.path || "").includes(exp)) return true;   // 精确 id 锚（golden-set）
+  // 2026-12-07：三域迁移后结果 id 是实体 id，旧卡号只在 source.legacy_id / source_ref；
+  //   评测仍按旧卡号锚定，不读这两个字段就会把命中判成 miss（黄金集假红）。
+  if (r.source?.legacy_id === exp || r.source?.source_ref === exp) return true;
   const hay = (String(r.title || "") + " " + String(r.snippet || "")).toLowerCase();
   return hay.includes(String(exp).toLowerCase());                   // 关键词级锚（heldout / adversarial）
 }

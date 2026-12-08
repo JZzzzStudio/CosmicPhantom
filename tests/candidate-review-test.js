@@ -10,10 +10,14 @@ const NODE = process.execPath;
 const SB = fs.mkdtempSync(path.join(os.tmpdir(), "cp-candidate-review-"));
 const ROOT = path.join(SB, "root");
 for (const dir of ["memories", "daily", "lib"]) fs.mkdirSync(path.join(ROOT, dir), { recursive: true });
-for (const file of ["memory-cli.js", "memory-retrieval.js", "validate.js", "candidates.js", "candidate-review.js", "package.json", "skills-sync.js", "events.js", "current-state.js"]) {
+for (const file of ["memory-cli.js", "memory-retrieval.js", "validate.js", "candidates.js", "candidate-review.js", "package.json", "skills-sync.js", "events.js"]) {
   fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
 }
-for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/state-render.js", "lib/context-contract.cjs"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
+for (const file of ["current-state.js", "reply-policy.json", "resume-context.js"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
+const realState = path.join(REAL, "current-state.json");
+if (fs.existsSync(realState)) fs.copyFileSync(realState, path.join(ROOT, "current-state.json"));
+else fs.writeFileSync(path.join(ROOT, "current-state.json"), JSON.stringify(require("./fixtures/public-fixtures.cjs").PUBLIC_STATE, null, 2) + "\n", "utf8");
+for (const file of ["failopen.js", "source-visibility.js", "text-budget.js", "state-contract.js", "state-render.js", "context-contract.cjs"]) fs.copyFileSync(path.join(REAL, "lib", file), path.join(ROOT, "lib", file));
 
 function run(args) {
   const result = spawnSync(NODE, [path.join(ROOT, "memory-cli.js"), ...args, "--root", ROOT], { encoding: "utf8", timeout: 60000 });
@@ -24,7 +28,7 @@ function run(args) {
 function check(name, ok, detail) { if (!ok) { console.error(`[FAIL] ${name}: ${detail || ""}`); process.exitCode = 1; } else console.log(`[PASS] ${name}`); }
 function anchor(instance, mid) { return `events.db:cp-evt-v2:${createHash("sha256").update(`${instance}\0${mid}`).digest("hex").slice(0, 32)}`; }
 
-const REVIEW_KEY = ["sk", "review", "abcdef1234567890"].join("-");
+const REVIEW_KEY = "sk-" + "a".repeat(32);
 const transcript = path.join(SB, "transcript.jsonl");
 fs.writeFileSync(transcript, [
   JSON.stringify({ type: "user", id: "m1", message: { content: "请记住：审阅必须先看证据再确认" } }),

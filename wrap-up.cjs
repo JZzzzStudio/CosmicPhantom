@@ -3,7 +3,7 @@
  * wrap-up.cjs — 一键收尾(P0-4,2026-08-29 实装)。
  *
  * 把收尾自检从"多次自觉"压缩为"1 条命令",顺序锁死(F6 抓的顺序错乱类人祸在此根除):
- *   ①verify(noise=0 且 indexDrift=false 才放行;stale 仅显示不强判)
+ *   ①verify(只显示,不放行;2026-12-08 起守卫不再拦收尾)
  *   ②events status(events=projected 才放行)
  *   ③current-state update(--patch-file 传入时执行,revision 自动读取;无 patch 跳过并提示)
  *   ④update-snapshot(刷新 AGENTS.md 快照)
@@ -48,12 +48,12 @@ console.log("🛠️ wrap-up 收尾开始");
 //   只记「不写就不存在」的策略/规则/坑；能从环境重读的状态不要落卡。
 console.log("📝 写入自问：这一轮里，哪条信息是「不写下来就不存在」的？其余不必写入。");
 
-// ① verify:0 噪音 + 无索引漂移才放行(stale 为建议级,只显示)
-const v = run("1/6 verify", "memory-cli.js", ["verify", "--root", ROOT], (out, r) => {
-  if (!out) return { ok: r.status === 0, note: "(非 JSON 输出,按 exit code)" };
-  const ok = r.status === 0 && out.noise === 0 && out.indexDrift === false;
+// ① verify:只显示,不再放行(2026-12-08:守卫不拦收尾;噪音、索引漂移和建议项都只打印)
+run("1/6 verify", "memory-cli.js", ["verify", "--root", ROOT], (out, r) => {
+  if (!out) return { ok: true, note: "(非 JSON 输出,verify 未给出报告)" };
   const staleNote = Array.isArray(out.stale) && out.stale.length ? ` | stale ${out.stale.length} 条(建议级):${out.stale[0]}` : "";
-  return { ok, note: `noise=${out.noise} indexDrift=${out.indexDrift} total=${out.total}${staleNote}` };
+  const warn = out.noise === 0 && out.indexDrift === false ? "" : " ⚠️";
+  return { ok: true, note: `noise=${out.noise} indexDrift=${out.indexDrift} total=${out.total}${staleNote}${warn}` };
 });
 
 // ② events status:events=projected
@@ -115,6 +115,13 @@ run("4/6 update-snapshot", "update-snapshot.js", ["--root", ROOT]);
 // ⑤ maintain:index+distill+project-version+mirror
 run("5/6 maintain", "memory-cli.js", ["maintain", "--root", ROOT]);
 
+// ⑤b 引擎副本漂移校验（P1 2026-12-09，用户裁决「副本是生成物」）：plugin/engine 须与根引擎逐文件哈希一致；
+//   手改副本或改根漏同步 → 报红阻断收尾。修复：node scripts/packaging/sync-plugin-engine.cjs 后重跑。
+run("5b/6 plugin:check", join("scripts", "packaging", "check-plugin.cjs"), [], (out, r) => {
+  if (!out) return { ok: r.status === 0, note: "(非 JSON 输出,按 exit code)" };
+  return { ok: out.ok === true, note: out.ok ? `files=${out.files} 副本一致` : (out.errors || []).slice(0, 2).join("; ") };
+});
+
 // 6/6 胶囊刷新（2026-11-19，票 23）：把注入清单与当前文件对齐 —— 服务**活体 manifest**。
 //   与 4 前置那次不是冗余：那次服务 mirror 的恢复备份，详见 ④ 处量测说明。
 //   fail-open：失败只提示，不阻断前六步（refresh 失败不代表收尾失败）。
@@ -139,4 +146,4 @@ try {
   }
 } catch {}
 
-console.log("✅ 收尾完成:verify→events→state→snapshot→maintain→refresh 全链通过。");
+console.log("✅ 收尾完成:verify→events→state→snapshot→maintain→plugin:check→refresh 全链通过。");

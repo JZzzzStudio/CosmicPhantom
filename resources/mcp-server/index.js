@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * mcp-server/index.js — 宇宙幻影 MCP 服务器（8 工具契约）
+ * mcp-server/index.js — 宇宙幻影 MCP 服务器（17 工具契约）
  *
  * 零依赖 stdio 实现（JSON-RPC 2.0 over stdio，不依赖 @modelcontextprotocol/sdk）
  * 单实现原则：工具全部转发 memory-cli.js（MCP 只是 CLI 的协议壳，防行为分叉）
@@ -24,7 +24,8 @@
  *   —— 以下 4 个为只读双向链接工具（复用 link-graph.js 原语，纯查询无副作用）——
  */
 import { readFileSync, readdirSync, existsSync, statSync, appendFileSync, writeFileSync } from "node:fs";
-import { listMemoryEntries, visibleLegacyEntries } from "../../memory-retrieval.js";
+import { loadInjectConfig } from "../../inject-config.js";
+import { loadAlwaysInject } from "../../lib/always-inject.js";
 import { join, resolve, dirname, sep } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -95,6 +96,8 @@ function recallMemory(params) {
   if (!query) return text("空查询词", true);
   const top = Number.isInteger(params.top) && params.top > 0 ? Math.min(params.top, 50) : 5;
   const args = ["search", query, "--top", String(top)];
+  // 默认要求无证据时弃权；显式 abstain=false 可回退旧行为。
+  if (params.abstain !== false) args.push("--abstain");
   if (params.since) args.push("--since", String(params.since));
   if (params.until) args.push("--until", String(params.until));
   if (params.scope !== undefined && !["global", "workspace"].includes(params.scope)) return text("scope 非法", true);
@@ -103,17 +106,6 @@ function recallMemory(params) {
   if (params.cross_domain === true) args.push("--cross-domain");
   const r = callCli(args);
   return r.ok ? text(r.out) : text(r.err || "检索失败", true);
-}
-
-function candidateCli(args, invalidMessage = "候选操作失败") {
-  const r = callCli(["candidate", ...args]);
-  if (!r.ok) return text(r.err || invalidMessage, true);
-  const output = r.out || invalidMessage;
-  try {
-    const value = JSON.parse(output);
-    if (value.ok === false || value.added === false || value.updated === false || value.error) return text(output, true);
-  } catch {}
-  return text(output, false);
 }
 
 function storeMemory(params) {
@@ -129,13 +121,12 @@ function storeMemory(params) {
   const kind = ["term", "decision", "preference", "rule", "correction", "tool_fact", "checkpoint"].includes(params.kind)
     ? params.kind
     : params.type === "偏好" ? "preference" : params.type === "规则" ? "rule" : "decision";
-  const args = ["add", content, "--kind", kind, "--source-ref", sourceRef, "--confidence", String(confidence), "--source-kind", params.sourceKind || "user_said", "--scope", params.scope === "workspace" ? "workspace" : "global"];
-  if (params.situation) args.push("--situation", String(params.situation));
-  if (params.actor) {
-    if (/[\r\n]/.test(String(params.actor))) return text("actor 不得包含换行", true);
-    args.push("--actor", String(params.actor));
-  }
-  return candidateCli(args, "候选写入失败");
+  // P0（2026-12-09）：路由三域候选管线（candidates/unclassified），不再写旧 memories/ 月报（3-7）。
+  const actor = candidateActor(params.actor);
+  if (!actor) return text("actor 非法：不能为空、不能包含换行且不超过 120 字符", true);
+  const args = ["create", "--content", content, "--kind", kind, "--scope", params.scope === "global" ? "global" : "workspace", "--source-ref", sourceRef, "--source-kind", params.sourceKind || "user_said", "--user-confirmed", "--actor", actor];
+  const r = callDomainCandidate(args);
+  return r.ok ? text(JSON.stringify(r.data, null, 2)) : text(r.error, true);
 }
 
 function isDomainCandidate(id) {
@@ -152,35 +143,34 @@ function domainConfirmationRequired() {
 function domainAggregate(results) {
   return text(JSON.stringify({ ok: results.every((item) => item.ok !== false), results }, null, 2), results.some((item) => item.ok === false));
 }
-function candidateJson(args, invalidMessage) {
-  const r = callCli(["candidate", ...args]);
-  if (!r.ok) return { ok: false, error: r.err || invalidMessage };
-  try { return JSON.parse(r.out); } catch { return { ok: false, error: invalidMessage }; }
-}
-
 function domainCandidates(status) {
   if (!domainStore) return [];
   try { return domainStore.listCandidates(ROOT, status ? { review_status: status } : {}); } catch { return []; }
 }
 
 function listCandidatesTool(params) {
-  const args = ["list"];
-  if (["candidate", "confirmed", "rejected", "conflict"].includes(params.state)) args.push("--state", params.state);
-  const legacy = candidateJson(args, "候选列表读取失败");
-  const legacyItems = (legacy.items || legacy.candidates || []).map((item) => ({ lane: "legacy", ...item }));
-  const domainItems = domainCandidates(params.state === "candidate" ? "pending" : undefined).map((item) => ({ lane: "domain", ...item }));
-  const items = [...legacyItems, ...domainItems];
-  return text(JSON.stringify({ ok: true, count: items.length, lanes: { legacy: legacyItems.length, domain: domainItems.length }, items }, null, 2));
+  // P0（2026-12-09）：旧候选存储已封存，只列三域候选。
+  const status = params.state === "candidate" ? "pending" : params.state;
+  const domainItems = domainCandidates(["pending", "confirmed", "rejected", "conflict"].includes(status) ? status : undefined).map((item) => ({ lane: "domain", ...item }));
+  return text(JSON.stringify({ ok: true, count: domainItems.length, lanes: { domain: domainItems.length }, items: domainItems }, null, 2));
 }
 
 function reviewCandidatesTool(params) {
   const status = params.status || "pending";
-  const args = ["review", "--status", status];
-  const legacy = candidateJson(args, "候选审阅列表读取失败");
-  const legacyItems = (legacy.items || []).map((item) => ({ lane: "legacy", ...item }));
-  const domainItems = domainCandidates(status).map((item) => ({ lane: "domain", ...item }));
-  const items = [...legacyItems, ...domainItems];
-  return text(JSON.stringify({ ok: true, count: items.length, lanes: { legacy: legacyItems.length, domain: domainItems.length }, items }, null, 2));
+  // P1-02R（2026-12-07）：暴露 sort + 分组/去重摘要，与 CLI domains candidate list 对齐。
+  const sort = ["created", "updated", "domain", "status"].includes(params.sort) ? params.sort : "created";
+  let domainItems = [];
+  try { domainItems = (domainStore ? domainStore.listCandidates(ROOT, { review_status: status, sort }) : []).map((item) => ({ lane: "domain", ...item })); } catch {}
+  const items = domainItems;
+  const byDomain = {}, byStatus = {};
+  let duplicateFlagged = 0, conflictFlagged = 0;
+  for (const it of items) {
+    const d = it.primary_domain || "unclassified"; byDomain[d] = (byDomain[d] || 0) + 1;
+    const s = it.review_status || it.state || "unknown"; byStatus[s] = (byStatus[s] || 0) + 1;
+    if ((it.duplicate_of || []).length || (it.duplicate_of_active || []).length) duplicateFlagged++;
+    if ((it.conflict_with || []).length || (it.possible_conflict_with || []).length || (it.possible_conflict_with_active || []).length) conflictFlagged++;
+  }
+  return text(JSON.stringify({ ok: true, count: items.length, sort, lanes: { domain: domainItems.length }, groups: { byDomain, byStatus }, hints: { duplicateFlagged, conflictFlagged }, items }, null, 2));
 }
 
 function editCandidateTool(params) {
@@ -189,16 +179,12 @@ function editCandidateTool(params) {
   if (!id || !content) return text("candidateId 和 content 不能为空", true);
   const actor = params.actor == null ? null : String(params.actor);
   if (actor && /[\r\n]/.test(actor)) return text("actor 不得包含换行", true);
-  if (isDomainCandidate(id)) {
-    if (params.userConfirmed !== true) return domainConfirmationRequired();
-    const args = ["edit", "--id", id, "--content", content, "--user-confirmed"];
-    if (actor) args.push("--actor", actor);
-    const r = callDomainCandidate(args);
-    return r.ok ? text(JSON.stringify(r.data, null, 2)) : text(r.error, true);
-  }
-  const args = ["edit", id, content];
+  if (!isDomainCandidate(id)) return text("候选不存在或已封存（旧存储已归档，仅三域候选可编辑）", true);
+  if (params.userConfirmed !== true) return domainConfirmationRequired();
+  const args = ["edit", "--id", id, "--content", content, "--user-confirmed"];
   if (actor) args.push("--actor", actor);
-  return candidateCli(args, "候选修改失败");
+  const r = callDomainCandidate(args);
+  return r.ok ? text(JSON.stringify(r.data, null, 2)) : text(r.error, true);
 }
 
 function candidateActor(value) {
@@ -213,26 +199,16 @@ function confirmCandidatesTool(params) {
   if (!actor) return text("actor 非法：不能为空、不能包含换行且不超过 120 字符", true);
   if (params.all === true && ids.length) return text("candidateIds 与 all=true 不可并用", true);
   if (params.all !== true && !ids.length) return text("candidateIds 不能为空，或显式传 all=true", true);
-  const domainIds = ids.filter(isDomainCandidate);
-  const legacyIds = ids.filter((id) => !isDomainCandidate(id));
-  if (domainIds.length) {
-    if (params.all === true) return text("三域候选不支持 all=true，请显式给出候选 ID", true);
-    if (params.userConfirmed !== true) return domainConfirmationRequired();
-    if (typeof params.previewHash !== "string" || !/^[a-f0-9]{64}$/i.test(params.previewHash)) return text("三域候选确认需要 64 位 previewHash", true);
-    const results = domainIds.map((id) => {
-      const r = callDomainCandidate(["confirm", "--id", id, "--preview-hash", params.previewHash, "--actor", actor, "--user-confirmed"]);
-      return { id, ok: r.ok, ...(r.ok ? r.data : { error: r.error }) };
-    });
-    if (!legacyIds.length) return domainAggregate(results);
-    const legacy = candidateCli(["confirm", ...legacyIds, "--actor", actor, "--preview-hash", params.previewHash], "候选确认失败");
-    return text(JSON.stringify({ ok: results.every((item) => item.ok !== false), domain: results, legacy: legacy.content[0].text }, null, 2), results.some((item) => item.ok === false));
-  }
-  const args = ["confirm", ...(params.all === true ? ["--all"] : ids), "--actor", actor];
-  if (params.previewHash !== undefined) {
-    if (typeof params.previewHash !== "string" || !/^[a-f0-9]{64}$/i.test(params.previewHash)) return text("previewHash 必须是预览返回的 64 位十六进制指纹", true);
-    args.push("--preview-hash", params.previewHash);
-  }
-  return candidateCli(args, "候选确认失败");
+  if (params.all === true) return text("三域候选不支持 all=true，请显式给出候选 ID", true);
+  const nonDomain = ids.filter((id) => !isDomainCandidate(id));
+  if (nonDomain.length) return text(`候选不存在或已封存（旧存储已归档，仅三域候选可确认）: ${nonDomain.join(", ")}`, true);
+  if (params.userConfirmed !== true) return domainConfirmationRequired();
+  if (typeof params.previewHash !== "string" || !/^[a-f0-9]{64}$/i.test(params.previewHash)) return text("三域候选确认需要 64 位 previewHash", true);
+  const results = ids.map((id) => {
+    const r = callDomainCandidate(["confirm", "--id", id, "--preview-hash", params.previewHash, "--actor", actor, "--user-confirmed"]);
+    return { id, ok: r.ok, ...(r.ok ? r.data : { error: r.error }) };
+  });
+  return domainAggregate(results);
 }
 
 function rejectCandidatesTool(params) {
@@ -240,41 +216,29 @@ function rejectCandidatesTool(params) {
   const actor = candidateActor(params.actor);
   if (!actor) return text("actor 非法：不能为空、不能包含换行且不超过 120 字符", true);
   if (!ids.length) return text("candidateIds 不能为空", true);
-  const domainIds = ids.filter(isDomainCandidate);
-  const legacyIds = ids.filter((id) => !isDomainCandidate(id));
-  if (domainIds.length) {
-    if (params.userConfirmed !== true) return domainConfirmationRequired();
-    const results = domainIds.map((id) => {
-      const args = ["reject", "--id", id, "--actor", actor, "--user-confirmed"];
-      if (params.reason) args.push("--reason", String(params.reason));
-      const r = callDomainCandidate(args);
-      return { id, ok: r.ok, ...(r.ok ? r.data : { error: r.error }) };
-    });
-    if (!legacyIds.length) return domainAggregate(results);
-    const legacy = candidateCli(["reject", ...legacyIds, "--actor", actor], "候选拒绝失败");
-    return text(JSON.stringify({ ok: results.every((item) => item.ok !== false), domain: results, legacy: legacy.content[0].text }, null, 2), results.some((item) => item.ok === false));
-  }
-  return candidateCli(["reject", ...ids, "--actor", actor], "候选拒绝失败");
+  const nonDomain = ids.filter((id) => !isDomainCandidate(id));
+  if (nonDomain.length) return text(`候选不存在或已封存（旧存储已归档）: ${nonDomain.join(", ")}`, true);
+  if (params.userConfirmed !== true) return domainConfirmationRequired();
+  const results = ids.map((id) => {
+    const args = ["reject", "--id", id, "--actor", actor, "--user-confirmed"];
+    if (params.reason) args.push("--reason", String(params.reason));
+    const r = callDomainCandidate(args);
+    return { id, ok: r.ok, ...(r.ok ? r.data : { error: r.error }) };
+  });
+  return domainAggregate(results);
 }
 
 function candidateSourceTool(params) {
   const id = String(params.candidateId || "").trim();
   if (!id) return text("candidateId 不能为空", true);
-  if (isDomainCandidate(id)) {
-    const args = ["source", "--id", id];
-    if (params.expand === true) {
-      args.push("--expand");
-      if (params.bytes !== undefined) args.push("--bytes", String(params.bytes));
-    }
-    const r = callDomainCandidate(args);
-    return r.ok ? text(JSON.stringify(r.data, null, 2)) : text(r.error, true);
-  }
-  const args = ["source", id];
+  if (!isDomainCandidate(id)) return text("候选不存在或已封存（旧存储已归档）", true);
+  const args = ["source", "--id", id];
   if (params.expand === true) {
     args.push("--expand");
     if (params.bytes !== undefined) args.push("--bytes", String(params.bytes));
   }
-  return candidateCli(args, "候选来源读取失败");
+  const r = callDomainCandidate(args);
+  return r.ok ? text(JSON.stringify(r.data, null, 2)) : text(r.error, true);
 }
 
 function reviewStatusTool(params, action) {
@@ -282,32 +246,23 @@ function reviewStatusTool(params, action) {
   const actor = candidateActor(params.actor);
   if (!actor) return text("actor 非法：不能为空、不能包含换行且不超过 120 字符", true);
   if (!ids.length) return text("candidateIds 不能为空", true);
-  const domainIds = ids.filter(isDomainCandidate);
-  const legacyIds = ids.filter((id) => !isDomainCandidate(id));
-  if (domainIds.length) {
-    if (params.userConfirmed !== true) return domainConfirmationRequired();
-    const results = domainIds.map((id) => {
-      const r = callDomainCandidate([action, "--id", id, "--actor", actor, "--user-confirmed"]);
-      return { id, ok: r.ok, ...(r.ok ? r.data : { error: r.error }) };
-    });
-    if (!legacyIds.length) return domainAggregate(results);
-    const legacy = candidateCli([action, ...legacyIds, "--actor", actor], "候选审阅失败");
-    return text(JSON.stringify({ ok: results.every((item) => item.ok !== false), domain: results, legacy: legacy.content[0].text }, null, 2), results.some((item) => item.ok === false));
-  }
-  return candidateCli([action, ...ids, "--actor", actor], "候选审阅失败");
+  const nonDomain = ids.filter((id) => !isDomainCandidate(id));
+  if (nonDomain.length) return text(`候选不存在或已封存（旧存储已归档）: ${nonDomain.join(", ")}`, true);
+  if (params.userConfirmed !== true) return domainConfirmationRequired();
+  const results = ids.map((id) => {
+    const r = callDomainCandidate([action, "--id", id, "--actor", actor, "--user-confirmed"]);
+    return { id, ok: r.ok, ...(r.ok ? r.data : { error: r.error }) };
+  });
+  return domainAggregate(results);
 }
 
 function previewCandidateConfirmationTool(params) {
   const ids = Array.isArray(params.candidateIds) ? params.candidateIds.map(String).filter(Boolean) : [];
   if (!ids.length) return text("candidateIds 不能为空", true);
-  const domainIds = ids.filter(isDomainCandidate);
-  const legacyIds = ids.filter((id) => !isDomainCandidate(id));
-  if (domainIds.length) {
-    if (legacyIds.length) return text("同一批不能混合旧候选与三域候选", true);
-    const r = callDomainCandidate(["preview", "--ids", domainIds.join(",")]);
-    return r.ok ? text(JSON.stringify(r.data, null, 2)) : text(r.error, true);
-  }
-  return candidateCli(["preview", ...ids], "候选确认预检失败");
+  const nonDomain = ids.filter((id) => !isDomainCandidate(id));
+  if (nonDomain.length) return text(`候选不存在或已封存（旧存储已归档）: ${nonDomain.join(", ")}`, true);
+  const r = callDomainCandidate(["preview", "--ids", ids.join(",")]);
+  return r.ok ? text(JSON.stringify(r.data, null, 2)) : text(r.error, true);
 }
 
 // 路径边界校验（v3.0 §5.2 安全边界）：path 类参数只允许落在 baseDir 内，
@@ -328,20 +283,7 @@ function logTurn(params) {
 
 function listMemories(params) {
   if (params.scope !== undefined && !["global", "workspace"].includes(params.scope)) return text("scope 非法", true);
-  const entries = visibleLegacyEntries(ROOT, listMemoryEntries(MEM_DIR));
-  const legacyItems = [];
-  for (const e of entries) {
-    const meta = e.meta || {};
-    if (params.scope && meta.scope !== params.scope) continue;
-    if (!params.status && meta.status !== "🟢当前") continue;
-    if (params.status && meta.status !== params.status) continue;
-    legacyItems.push({
-      lane: "legacy", file: e.virtualPath, id: e.id, status: meta.status, scope: meta.scope,
-      type: meta.type, title: meta.title, created: meta.created, candidate_id: meta.candidateId,
-      candidate_source_ref: meta.candidateSourceRef, confirmed_by: meta.confirmedBy, confirmed_at: meta.confirmedAt,
-      size: Buffer.byteLength(e.raw),
-    });
-  }
+  // P0（2026-12-09）：旧 memories/ 月报已封存，list_memories 只读三域活跃卡（唯一真源=AUTHORITY）。
   let domainItems = [];
   if (domainStore) {
     try {
@@ -352,8 +294,7 @@ function listMemories(params) {
       return text(JSON.stringify({ ok: false, code: error.code || "DOMAIN_LIST_FAILED", error: String(error.message || error) }), true);
     }
   }
-  const items = [...legacyItems, ...domainItems];
-  return text(JSON.stringify({ count: items.length, lanes: { legacy: legacyItems.length, domain: domainItems.length }, items }, null, 2));
+  return text(JSON.stringify({ count: domainItems.length, lanes: { domain: domainItems.length }, items: domainItems }, null, 2));
 }
 
 function verifyMemory() {
@@ -388,10 +329,10 @@ function updateCurrentStateTool(params) {
 
 // ---------- MCP 协议（JSON-RPC 2.0 over stdio） ----------
 const TOOLS = [
-  { name: "recall_memory", description: "检索已确认活跃记忆（候选和原始事件不进默认检索）", inputSchema: { type: "object", properties: { query: { type: "string", description: "查询词" }, top: { type: "integer", minimum: 1, maximum: 50, description: "返回条数，默认 5" }, since: { type: "string", description: "起始日期（含），YYYY-MM-DD 或 ISO" }, until: { type: "string", description: "截止日期（含），YYYY-MM-DD 或 ISO" }, scope: { type: "string", enum: ["global", "workspace"] }, domain: { type: "string", enum: ["project", "preference", "knowledge"], description: "显式单域检索（覆盖常驻两域）" }, cross_domain: { type: "boolean", description: "显式跨域检索" } }, required: ["query"] } },
+  { name: "recall_memory", description: "检索已确认活跃记忆；无证据时默认返回空并说明（候选和原始事件不进默认检索）", inputSchema: { type: "object", properties: { query: { type: "string", description: "查询词" }, abstain: { type: "boolean", description: "无证据时返回空，默认 true；传 false 回退旧行为" }, top: { type: "integer", minimum: 1, maximum: 50, description: "返回条数，默认 5" }, since: { type: "string", description: "起始日期（含），YYYY-MM-DD 或 ISO" }, until: { type: "string", description: "截止日期（含），YYYY-MM-DD 或 ISO" }, scope: { type: "string", enum: ["global", "workspace"] }, domain: { type: "string", enum: ["project", "preference", "knowledge"], description: "显式单域检索（覆盖常驻两域）" }, cross_domain: { type: "boolean", description: "显式跨域检索" } }, required: ["query"] } },
   { name: "store_memory", description: "创建提纯候选；必须提供 sourceRef 和 confidence，不会直接写入活跃记忆", inputSchema: { type: "object", properties: { content: { type: "string" }, kind: { type: "string", enum: ["term", "decision", "preference", "rule", "correction", "tool_fact", "checkpoint"] }, sourceRef: { type: "string", description: "原始事件或工具结果指针" }, sourceKind: { type: "string", enum: ["user_said", "assistant_said", "told", "imagined", "inferred", "tool"] }, confidence: { type: "number", minimum: 0, maximum: 1 }, situation: { type: "string" }, scope: { type: "string", enum: ["global", "workspace"] }, actor: { type: "string" } }, required: ["content", "sourceRef", "confidence"] } },
   { name: "list_candidates", description: "列出提纯候选；不读取原始事件正文", inputSchema: { type: "object", properties: { state: { type: "string", enum: ["candidate", "confirmed", "rejected", "conflict"] } } } },
-  { name: "review_candidates", description: "按审阅状态列出候选摘要；默认只列待审，不读取原始事件正文", inputSchema: { type: "object", properties: { status: { type: "string", enum: ["pending", "deferred", "confirmed", "rejected", "conflict", "all"] } } } },
+  { name: "review_candidates", description: "按审阅状态列出候选摘要，带分组/排序/去重提示（与 CLI domains candidate list 对齐）；默认只列待审，不读取原始事件正文", inputSchema: { type: "object", properties: { status: { type: "string", enum: ["pending", "deferred", "confirmed", "rejected", "conflict", "all"] }, sort: { type: "string", enum: ["created", "updated", "domain", "status"], description: "排序口径，默认 created" } } } },
   { name: "candidate_source", description: "读取候选的来源摘要；只有显式 expand=true 才返回受字节预算限制的事件流", inputSchema: { type: "object", properties: { candidateId: { type: "string" }, expand: { type: "boolean" }, bytes: { type: "integer", minimum: 2000, maximum: 8000 } }, required: ["candidateId"] } },
   { name: "edit_candidate", description: "修改候选正文；原始 sourceRef 不可覆盖，修改后仍需确认", inputSchema: { type: "object", properties: { candidateId: { type: "string" }, content: { type: "string" }, actor: { type: "string" }, userConfirmed: { type: "boolean", description: "三域候选写操作必须显式传 true" } }, required: ["candidateId", "content"] } },
   { name: "defer_candidates", description: "暂缓候选审阅；不会激活候选", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 }, actor: { type: "string" }, userConfirmed: { type: "boolean", description: "三域候选写操作必须显式传 true" } }, required: ["candidateIds"] } },
@@ -463,15 +404,29 @@ function buildInstructions() {
   } catch (error) {
     parts.push(`接力状态读取失败: ${String(error.message || error).slice(0, 160)}`);
   }
+  // 固定注入（2026-12-08）：inject.config.json 的 alwaysInject 指定的活跃记忆（如回复偏好），每个 MCP 会话开场都带。
+  try {
+    const always = loadAlwaysInject(ROOT, loadInjectConfig(ROOT));
+    for (const block of always.blocks) parts.push(block.text.trim());
+  } catch (error) {
+    parts.push(`固定注入读取失败: ${String(error.message || error).slice(0, 120)}`);
+  }
   // Coverage writes local history; skip it unless this session may write.
   if (!writeGate().ok) return parts.join("\n");
   try {
     const r = spawnSync(NODE, ["--experimental-sqlite", EVENTS, "coverage", "--root", ROOT], { encoding: "utf8", timeout: 20000 });
-    if (r.status !== 0 || r.error) {
-      parts.push(`吸收覆盖率读取失败: ${String(r.error?.message || r.stderr || `退出码 ${r.status}`).trim().replace(/\s+/g, " ").slice(0, 160)}`);
+    // stdout 的 JSON 错误优先于 stderr：stderr 开头往往是 SQLite 实验警告，会掩盖真实错误。
+    const raw = (r.stdout || "").split("\n").filter(Boolean).pop() || "";
+    let j = null;
+    try { j = JSON.parse(raw); } catch { /* 无 JSON 输出 */ }
+    if (j && j.error) {
+      parts.push(/sources\.json/.test(String(j.error))
+        ? "吸收覆盖率: 未配置来源注册表（宿主摄取实例无需 sources.json，不影响摄取）"
+        : `吸收覆盖率读取失败: ${String(j.error).trim().replace(/\s+/g, " ").slice(0, 160)}`);
+    } else if (r.status !== 0 || r.error || !j) {
+      const stderr = String(r.stderr || "").split("\n").filter((line) => !/ExperimentalWarning|trace-warnings/.test(line)).join(" ").trim();
+      parts.push(`吸收覆盖率读取失败: ${String(r.error?.message || stderr || `退出码 ${r.status}`).trim().replace(/\s+/g, " ").slice(0, 160)}`);
     } else {
-      const raw = (r.stdout || "").split("\n").filter(Boolean).pop() || "";
-      const j = JSON.parse(raw);
       if (!Number.isFinite(j.aligned) || !Number.isFinite(j.checked) || !Array.isArray(j.gaps)) throw new Error("覆盖率输出缺少完整字段");
       const bad = j.gaps.filter(g => g.gap !== null && g.gap > 1).map(g => `${g.name}(${g.gap})`).join("、");
       parts.push(`吸收: ${j.aligned}/${j.checked} 源对齐${bad ? `；缺口 ${bad}` : ""}`);

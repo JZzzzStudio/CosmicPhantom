@@ -123,8 +123,8 @@ function detectCycles(tickets) {
 function checkItem(slug) {
   const problems = [];
   const warnings = [];
-  if (!validSlug(slug)) return { ok: false, problems: ["slug 非法（小写字母/数字/连字符，2-61 位）"], warnings };
-  if (!existsSync(specPath(slug))) return { ok: false, problems: [`spec 不存在：${specPath(slug)}`], warnings };
+  if (!validSlug(slug)) return { ok: false, problems: ["slug 非法（小写字母/数字/连字符，2-61 位）"], warnings, tickets: [], frontier: [] };
+  if (!existsSync(specPath(slug))) return { ok: false, problems: [`spec 不存在：${specPath(slug)}`], warnings, tickets: [], frontier: [] };
 
   const specRaw = readFileSync(specPath(slug), "utf8");
   const { meta, body } = parseFrontmatter(specRaw);

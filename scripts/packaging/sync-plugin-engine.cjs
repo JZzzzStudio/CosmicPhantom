@@ -11,27 +11,20 @@ const files = [
   "embed-tokenizer.js", "embed.js", "events.js",
   "identity-card.js", "inject-config.js", "inject.js", "legacy-memory-compat.js", "log_turn.js", "memory-cli.js",
   "memory-domains.js", "memory-migrate.js", "memory-retrieval.js", "privacy-probe.js", "reply-check.js", "resume-context.js", "session-adapter.js",
-  "skills-sync.js", "validate.js", "audit-due.cjs", "bootstrap.cjs", "cp-exec.cjs", "cp-sync.cjs", "doctor.cjs", "mcp-smoke.cjs", "sync-reply-policy.mjs", "update-snapshot.js", "work.cjs", "wrap-up.cjs",
+  "skills-sync.js", "sync-reply-policy.mjs", "todo-view.js", "validate.js",
 ];
-const dirs = ["lib/binary-vec.js", "lib/context-contract.cjs", "lib/failopen.js", "lib/instance-auth.js", "lib/memory-feedback.js", "lib/source-visibility.js", "lib/state-contract.js", "lib/state-render.js", "lib/sync-check.js", "lib/text-budget.js", "resources/mcp-server/index.js"];
-for (const relative of [...files, ...dirs]) {
-  const source = path.join(root, relative);
-  const destination = path.join(target, relative);
-  if (!fs.existsSync(source)) throw new Error(`引擎快照源文件缺失: ${relative}`);
-  fs.mkdirSync(path.dirname(destination), { recursive: true });
-  fs.copyFileSync(source, destination);
-}
-// 清理不再属于引擎的陈旧副本（2026-12-03）：只删本次清单之外的文件，防止已删模块残留在包里。
-const keep = new Set([...files, ...dirs, "package.json"]);
-function prune(dir) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const p = path.join(dir, entry.name);
-    if (entry.isDirectory()) { prune(p); continue; }
-    const rel = path.relative(target, p).split(path.sep).join("/");
-    if (!keep.has(rel)) fs.unlinkSync(p);
+const dirs = ["lib/always-inject.js", "lib/binary-vec.js", "lib/context-contract.cjs", "lib/failopen.js", "lib/state-render.js", "lib/instance-auth.js", "lib/memory-feedback.js", "lib/policy-render.js", "lib/source-visibility.js", "lib/state-contract.js", "lib/sync-check.js", "lib/text-budget.js", "lib/todo-render.js", "resources/mcp-server/index.js"];
+const ENGINE_FILES = [...files, ...dirs];
+function sync() {
+  for (const relative of ENGINE_FILES) {
+    const source = path.join(root, relative);
+    const destination = path.join(target, relative);
+    if (!fs.existsSync(source)) throw new Error(`引擎快照源文件缺失: ${relative}`);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.copyFileSync(source, destination);
   }
+  fs.writeFileSync(path.join(target, "package.json"), JSON.stringify({ name: "cosmic-phantom-engine", private: true, type: "module", version: require(path.join(root, "package.json")).version }, null, 2) + "\n", "utf8");
+  console.log(JSON.stringify({ ok: true, target, files: ENGINE_FILES.length }));
 }
-prune(target);
-
-fs.writeFileSync(path.join(target, "package.json"), JSON.stringify({ name: "cosmic-phantom-engine", private: true, type: "module", version: require(path.join(root, "package.json")).version }, null, 2) + "\n", "utf8");
-console.log(JSON.stringify({ ok: true, target, files: files.length + dirs.length }));
+if (require.main === module) sync();
+module.exports = { ENGINE_FILES };

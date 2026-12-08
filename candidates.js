@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, rmSync, statSync, linkSync } from "node:fs";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 export const CANDIDATE_STATES = ["candidate", "confirmed", "rejected", "conflict"];
 export const CANDIDATE_KINDS = ["term", "decision", "preference", "rule", "correction", "tool_fact", "checkpoint"];
@@ -116,6 +116,7 @@ function validateCandidate(candidate) {
 export function makeCandidate(input, actor = "unknown") {
   const candidate = {
     candidate_id: input.candidate_id || randomUUID(),
+    content_sha256: createHash("sha256").update(clean(input.content)).digest("hex"),
     created: now(),
     updated: now(),
     kind: input.kind || "decision",

@@ -7,8 +7,9 @@ const os = require("node:os");
 const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const readline = require("node:readline");
+const { pathToFileURL } = require("node:url");
 const { pluginRootFrom, instancePaths } = require("./lib/paths.cjs");
-const { ensureInstance, readConfig, readState, writeState, atomicJson } = require("./lib/state.cjs");
+const { readConfig, readState, writeState, atomicJson } = require("./lib/state.cjs");
 const { configureInstance } = require("./lib/config.cjs");
 const { createJsonlAdapter } = require("./lib/adapter-runner.cjs");
 
@@ -24,11 +25,14 @@ const output = (value) => process.stdout.write(JSON.stringify(value, null, 2) + 
 const fail = (code, message, details = {}) => { const result = { ok: false, code, message, ...details }; output(result); process.exitCode = 1; return result; };
 const info = (message) => { if (!json) process.stdout.write(message + "\n"); };
 function engineRoot() { return path.join(PLUGIN_ROOT, MANIFEST.engineRoot); }
-function runEngine(args) {
-  const script = path.join(engineRoot(), "memory-cli.js");
-  if (!fs.existsSync(script)) return { ok: false, error: "ENGINE_MISSING", message: `引擎文件缺失: ${script}` };
-  const r = spawnSync(process.execPath, ["--experimental-sqlite", script, ...args, "--root", instance], { encoding: "utf8", timeout: 120000, env: { ...process.env, CP_AGENT: process.env.CP_AGENT || "unknown" } });
-  return { ok: r.status === 0, status: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
+async function authorizeWrite() {
+  const authModule = path.join(engineRoot(), "lib", "instance-auth.js");
+  const { requireWriteGrant, resolveAgent } = await import(pathToFileURL(authModule).href);
+  const currentAgent = resolveAgent();
+  const grant = requireWriteGrant(instance, { agent: currentAgent });
+  if (grant.ok) return true;
+  fail(grant.code, grant.error, { hint: grant.hint || "为当前 Agent 重新运行 memory-cli.js auth login --agent <id>，并设置同一个 CP_AGENT" });
+  return false;
 }
 function ensureConfigured() {
   const config = readConfig(instance);
@@ -55,6 +59,7 @@ function inspectPlugin() {
     "memory-retrieval.js",
     "skills-sync.js",
     "lib/failopen.js",
+    "lib/instance-auth.js",
   ];
   const missing = required.filter((file) => !fs.existsSync(path.join(engineRoot(), file)));
   return { missing, manifest: MANIFEST.kind === "generic-agent-plugin", engineFiles: missing.length === 0 };
@@ -119,28 +124,32 @@ async function configure() {
     : { scope: arg("--scope"), backfill: arg("--backfill"), since: arg("--since"), retrieval: arg("--retrieval"), adapter: arg("--adapter"), source: arg("--source"), sourceInstance: arg("--source-instance") };
   if (dryRun) return output({ ok: true, dryRun: true, action: "configure", instance, proposed: input });
   if (!yes && !process.argv.includes("--apply")) return output({ ok: true, dryRun: true, action: "configure", instance, hint: "加 --apply（或 --yes）才写入配置", proposed: input });
+  if (!await authorizeWrite()) return;
   try { output({ ok: true, action: "configure", instance, config: configureInstance(instance, { ...input, pluginVersion: MANIFEST.version }) }); }
   catch (error) { fail(error.code || "CONFIG_INVALID", error.message); }
 }
-function transition(next, event) {
+async function transition(next, event) {
   const current = readState(instance);
   if (!current) return fail("NOT_CONFIGURED", "实例尚未配置，请先运行 configure --apply", { instance });
   if (dryRun || (!yes && !process.argv.includes("--apply"))) return output({ ok: true, dryRun: true, action: event, instance, from: current.effectiveState, to: next, hint: "加 --apply（或 --yes）才写入生命周期状态" });
+  if (!await authorizeWrite()) return;
   output({ ok: true, action: event, instance, state: writeState(instance, { desiredState: next, effectiveState: next, installedVersion: MANIFEST.version }, event) });
 }
-function uninstall() {
+async function uninstall() {
   const current = readState(instance);
   if (!current) return output({ ok: true, action: "uninstall", instance, preserved: [], note: "实例未配置，未删除数据" });
   if (dryRun || !yes) return output({ ok: true, dryRun: true, action: "uninstall", instance, preserve: ["events.db", "memories", "domains", "candidates", "daily", "distilled", "data", "work", ".cp"], hint: "加 --yes 才会标记插件卸载；本命令不会删除实例数据" });
+  if (!await authorizeWrite()) return;
   output({ ok: true, action: "uninstall", instance, state: writeState(instance, { desiredState: "uninstalled", effectiveState: "uninstalled", installedVersion: null }, "uninstall"), preserved: fs.existsSync(instance) ? fs.readdirSync(instance).filter((name) => name !== ".cp") : [] });
 }
-function sync() {
+async function sync() {
   const config = ensureConfigured();
   if (!config || config.ok === false) return;
   const state = readState(instance);
   if (state.effectiveState !== "enabled") return fail("PLUGIN_DISABLED", "插件未启用，sync 不摄取事件", { state: state.effectiveState });
   const targets = (config.adapters || []).filter((adapter) => adapter.enabled !== false && ["jsonl", "transcript"].includes(adapter.id) && adapter.config && adapter.config.file);
   if (!targets.length) return output({ ok: true, action: "sync", instance, logged: 0, skipped: 0, reason: "没有配置带文件来源的适配器" });
+  if (!await authorizeWrite()) return;
   const paths = instancePaths(instance);
   fs.mkdirSync(paths.cursors, { recursive: true });
   const hashBytes = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
@@ -232,14 +241,14 @@ function distillCandidates() {
     catch (error) { return { ok: false, code: "DISTILL_CURSOR_INVALID", message: error.message }; }
   }
   const engine = path.join(engineRoot(), "memory-cli.js");
-  const r = spawnSync(process.execPath, ["--experimental-sqlite", engine, "candidate", "distill-events", "--three-domains", "--apply", "--after-id", String(afterId), "--root", instance], { encoding: "utf8", timeout: 120000, env: { ...process.env, CP_AGENT: process.env.CP_AGENT || "unknown" } });
+  const r = spawnSync(process.execPath, ["--experimental-sqlite", engine, "candidate", "distill-events", "--three-domains", "--apply", "--after-id", String(afterId), "--root", instance], { encoding: "utf8", timeout: 120000 });
   const result = parseLastJson(r.stdout) || { raw: r.stdout.slice(-1000) };
   if (r.status !== 0 || result.error) return { ok: false, afterId, result, stderr: r.stderr.slice(-500) };
   const next = Number(result.lastEventId ?? result.nextAfterId ?? afterId);
   atomicJson(cursorFile, { afterId: next, updatedAt: new Date().toISOString(), scanned: result.scanned || 0, created: result.created || 0 });
   return { ok: true, afterId: next, scanned: result.scanned || 0, created: result.created || 0, result };
 }
-function ingest() {
+async function ingest() {
   const config = ensureConfigured();
   if (!config || config.ok === false) return;
   const state = readState(instance);
@@ -247,6 +256,7 @@ function ingest() {
   const input = arg("--input");
   if (!input) return fail("MISSING_INPUT", "ingest 需要 --input <标准事件 JSONL>");
   if (!fs.existsSync(input)) return fail("INPUT_MISSING", `输入不存在: ${input}`);
+  if (!await authorizeWrite()) return;
   const engine = path.join(engineRoot(), "events.js");
   const r = spawnSync(process.execPath, ["--experimental-sqlite", engine, "ingest-normalized", "--input", path.resolve(input), "--root", instance], { encoding: "utf8", timeout: 120000 });
   const result = parseLastJson(r.stdout) || { raw: r.stdout.slice(-1000) };
@@ -257,7 +267,7 @@ function ingest() {
   output({ ok, action: "ingest", instance, eventCommitted, projectionHealthy: !projectionFailed, result, distill, stderr: r.stderr.slice(-1000) });
   if (!ok || !distill.ok) process.exitCode = 1;
 }
-function upgrade() {
+async function upgrade() {
   const packageDir = arg("--package");
   if (!packageDir) return fail("MISSING_PACKAGE", "upgrade 需要 --package <插件目录>");
   const source = path.resolve(packageDir);
@@ -266,7 +276,7 @@ function upgrade() {
   let incoming;
   try { incoming = JSON.parse(fs.readFileSync(sourceManifest, "utf8")); } catch (error) { return fail("INVALID_PACKAGE", error.message); }
   if (incoming.id !== MANIFEST.id) return fail("PLUGIN_ID_MISMATCH", `插件 ID 不匹配: ${incoming.id}`);
-  if (!/^\d+\.\d+\.\d+$/.test(String(incoming.version || ""))) return fail("INVALID_VERSION", "插件版本必须是 x.y.z");
+  if (!/^\d+\.\d+(\.\d+)?$/.test(String(incoming.version || ""))) return fail("INVALID_VERSION", "插件版本必须是 1.02 或 x.y.z");
   const currentVersion = String(MANIFEST.version);
   const versionParts = (value) => String(value).split(".").map(Number);
   const incomingParts = versionParts(incoming.version);
@@ -293,6 +303,7 @@ function upgrade() {
   if (!current) return fail("NOT_CONFIGURED", "实例尚未配置");
   const backup = path.join(instancePaths(instance).backups, `${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomBytes(3).toString("hex")}`);
   if (dryRun || !yes) return output({ ok: true, dryRun: true, action: "upgrade", from: current.installedVersion, to: incoming.version, backup, preserve: ["events.db", "memories", "domains", "candidates", "daily", "distilled", "data", "work", ".cp"] });
+  if (!await authorizeWrite()) return;
   fs.mkdirSync(backup, { recursive: true });
   atomicJson(path.join(backup, "upgrade.json"), { from: current.installedVersion, to: incoming.version, createdAt: new Date().toISOString(), pluginRoot: PLUGIN_ROOT });
   output({ ok: false, code: "UPGRADE_PACKAGE_READY", message: "P0 已完成升级预检和备份目录创建；实际替换插件目录需由分发层执行，未触碰实例数据。", backup, instance });

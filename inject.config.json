@@ -3,5 +3,7 @@
   "recoveryBytes": 4500,
   "memoryTop": 2,
   "memoryBytes": 1200,
-  "warnAt": 0.9
+  "warnAt": 0.9,
+  "alwaysInject": ["direct-46465d692150e47f8e7991a8-v1"],
+  "alwaysInjectBytes": 6000
 }

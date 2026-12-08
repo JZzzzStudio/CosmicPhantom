@@ -23,16 +23,49 @@ function userText(value) {
   return wrapped ? wrapped[1].trim() : raw;
 }
 
+function classifyRemembered(content) {
+  const text = content.trim();
+  if (/^(?:禁止|一律|必须|不得|不要|勿|请勿)/u.test(text)) return "rule";
+  if (/^(?:always|never|must|do not|don't|avoid)\b/i.test(text)) return "rule";
+  if (/^(?:term|definition|abbreviation)\s*:/i.test(text)) return "term";
+  if (/^(?:my preference is|i prefer)\b/i.test(text)) return "preference";
+  if (/^(?:correction|actually)\b\s*[:,]/i.test(text)) return "correction";
+  if (/^(?:from now on|going forward)\b/i.test(text)) return "rule";
+  if (/^(?:以后|今后).*(?:都|一律|必须|不得|不要|禁止)/u.test(text)) return "rule";
+  if (/^(?:术语|定义|缩写)\s*[:：]/u.test(text)) return "term";
+  if (/^我(?:更)?(?:喜欢|偏好|习惯)/u.test(text)) return "preference";
+  if (/^(?:纠正|更正)\s*[:：]?/u.test(text)) return "correction";
+  if (/^(?:这|那)?不是[\s\S]+而是/u.test(text)) return "correction";
+  return "decision";
+}
+
 export function parseExplicitIntent(value) {
   const text = userText(value);
   if (!text) return { ok: false, reason: "empty" };
+  // 明确表示“不要记”时优先于任何正向模式，不能被“记住”子串误抓。
+  if (/^(?:不要|不用|别)\s*(?:记住|记一下|记下|长期记住)/u.test(text) || /^(?:do not|don't|never)\s+remember\b/i.test(text)) {
+    return { ok: false, reason: "no_save_intent" };
+  }
 
   const patterns = [
+    { kind: "term", re: /^(?:term|definition|abbreviation)\s*:\s*([\s\S]+)$/iu },
+    { kind: "correction", re: /^correction\s*:\s*([\s\S]+)$/iu },
+    { kind: "rule", re: /^rule\s*:\s*([\s\S]+)$/iu },
+    { kind: "rule", re: /^((?:from now on|going forward)\b[\s\S]+)$/iu },
+    { kind: "preference", re: /^(?:preference|my preference is)\s*[:：]?\s*([\s\S]+)$/iu },
+    { kind: "decision", re: /^(?:decision|we decided|let's use|switch to)\s*[:：]?\s*([\s\S]+)$/iu },
+    { kind: "remember", re: /^(?:please\s+)?remember\s*[:：]?\s*([\s\S]+)$/iu },
+    { kind: "term", re: /^(?:请)?(?:术语|定义|缩写)\s*[:：]\s*([\s\S]+)$/u },
+    { kind: "correction", re: /^(?:请)?(?:纠正|更正)\s*[:：]\s*([\s\S]+)$/u },
+    { kind: "correction", re: /^之前(?:说错|记错)了?\s*[:：]?\s*([\s\S]+)$/u },
+    { kind: "correction", re: /^((?:这|那)?(?:不是|并非)[\s\S]+而是[\s\S]+)$/u },
+    { kind: "rule", re: /^(?:请)?(?:规则)\s*[:：]\s*([\s\S]+)$/u },
     { kind: "preference", re: /^(?:请)?(?:我的)?偏好\s*(?:是|为|[:：])\s*([\s\S]+)$/u },
     { kind: "rule", re: /^(?:请)?((?:禁止|一律)\s*[:：]?\s*[\s\S]+)$/u },
+    { kind: "rule", re: /^((?:以后|今后)\s*(?:都|一律|必须|不得|不要|禁止)\s*[:：]?\s*[\s\S]+)$/u },
     { kind: "decision", re: /^(?:请)?(?:改成|改为)\s*[:：]?\s*([\s\S]+)$/u },
     { kind: "decision", re: /^(?:我(?:们)?\s*)?(?:决定|拍板|约定)\s*[:：]\s*([\s\S]+)$/u },
-    { kind: "decision", re: /^(?:请)?(?:记住|记一下|长期记住)\s*[:：]?\s*([\s\S]+)$/u },
+    { kind: "remember", re: /^(?:请)?(?:记住|记一下|长期记住)\s*[:：]?\s*([\s\S]+)$/u },
   ];
   const match = patterns.find((item) => item.re.test(text));
   if (!match) return { ok: false, reason: "no_explicit_intent" };
@@ -41,10 +74,13 @@ export function parseExplicitIntent(value) {
   if (!content || content.length < 4) return { ok: false, reason: "content_too_short" };
   if (Buffer.byteLength(content, "utf8") > MAX_CONTENT_BYTES) return { ok: false, reason: "content_too_long" };
   // 明确记忆指令后仍是疑问句时，宁可不出候选，避免把待回答问题记成事实。
-  if (/[?？]\s*$/u.test(content) || /^(?:什么|为何|为什么|怎么|如何|哪些|哪项)/u.test(content)) {
+  if (/[?？]\s*$/u.test(content) || /^(?:什么|为何|为什么|怎么|如何|哪些|哪项)/u.test(content) || /^(?:what|why|how|which|who|when|where)\b/i.test(content)) {
     return { ok: false, reason: "question_like" };
   }
-  return { ok: true, kind: match.kind, content };
+  let kind = match.kind === "remember" ? classifyRemembered(content) : match.kind;
+  if (match.kind === "remember" && kind === "term") content = content.replace(/^(?:术语|定义|缩写)\s*[:：]\s*/u, "").trim();
+  if (match.kind === "remember" && kind === "correction") content = content.replace(/^(?:纠正|更正)\s*[:：]?\s*/u, "").trim();
+  return { ok: true, kind, content };
 }
 
 function sourceRef(event) {

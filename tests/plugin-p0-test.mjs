@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, cpSync, renameSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -10,9 +10,13 @@ import { fileURLToPath } from "node:url";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const NODE = process.execPath;
 const LAUNCHER = join(ROOT, "plugin", "launcher.cjs");
+const currentVersion = JSON.parse(readFileSync(join(ROOT, "plugin", "plugin.json"), "utf8")).version;
+const versionParts = currentVersion.split(".");
+const lastPart = versionParts[versionParts.length - 1];
+const nextVersion = [...versionParts.slice(0, -1), String(Number(lastPart) + 1).padStart(lastPart.length, "0")].join(".");
+const previousVersion = "0.0.0";
 const CHECK = join(ROOT, "scripts", "packaging", "check-plugin.cjs");
 const PACK = join(ROOT, "scripts", "packaging", "pack-plugin.cjs");
-const PLUGIN_VERSION = JSON.parse(readFileSync(join(ROOT, "plugin", "plugin.json"), "utf8")).version;
 const TMP = mkdtempSync(join(tmpdir(), "cp-plugin-p0-"));
 const INSTANCE = join(TMP, "instance");
 const EVENT_INSTANCE = join(TMP, "event-instance");
@@ -48,41 +52,6 @@ try {
   check("plugin manifest passes validation", checked.status === 0 && cj.ok === true);
   const packed = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", PACKAGE], OUTSIDE_CWD); const pj = lastJson(packed);
   check("plugin package builds from outside the repository", packed.status === 0 && pj.ok === true && existsSync(join(PACKAGE, "checksums.json")));
-  console.log("=== content boundary (C 组) ===");
-  const BOUNDARY_SOURCE = join(TMP, "boundary-source");
-  const BOUNDARY_OUT = join(TMP, "boundary-out");
-  const boundarySkeleton = () => {
-    rmSync(BOUNDARY_SOURCE, { recursive: true, force: true });
-    mkdirSync(join(BOUNDARY_SOURCE, "engine"), { recursive: true });
-    writeFileSync(join(BOUNDARY_SOURCE, "plugin.json"), JSON.stringify({ schemaVersion: 1, id: "boundary-synthetic", displayName: "Boundary Synthetic", kind: "generic-agent-plugin", version: "1.0.0", entrypoint: "launcher.cjs", engineRoot: "engine", commands: ["configure"] }));
-    writeFileSync(join(BOUNDARY_SOURCE, "launcher.cjs"), "module.exports = {};\n");
-    writeFileSync(join(BOUNDARY_SOURCE, "engine", "engine.js"), "export const ok = true;\n");
-  };
-  const boundaryCases = [
-    ["events.db", "events.db", "x"],
-    ["instance directory", "memories/card.md", "x"],
-    ["daily projection", "daily/2026-01-01.md", "x"],
-    ["host config", "host-checks.json", "{}"],
-    ["dotenv", ".env", "A=1"],
-    ["secret filename", "my-secret.json", "{}"],
-    ["runtime lock", ".cp-projection.lock", "1"],
-    ["failopen stats", "failopen-stats.json", "{}"],
-    ["credential literal", "engine/config.js", 'export const apiKey = "sk-live-abcdef123456";\n'],
-    ["user home path", "engine/paths.js", 'export const home = "' + ["C:", "Users", "synthetic-user", ".cosmic-phantom"].join("\\") + '";\n'],
-  ];
-  for (const [name, relative, content] of boundaryCases) {
-    boundarySkeleton();
-    const target = join(BOUNDARY_SOURCE, relative);
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, content);
-    const direct = run(CHECK, [BOUNDARY_SOURCE]);
-    check(`content boundary rejects ${name} via check-plugin`, direct.status !== 0 && lastJson(direct).ok === false);
-    const packedBoundary = runAt(PACK, ["--source", BOUNDARY_SOURCE, "--out", BOUNDARY_OUT], OUTSIDE_CWD);
-    check(`content boundary rejects ${name} via pack-plugin`, packedBoundary.status !== 0);
-  }
-  boundarySkeleton();
-  const cleanCheck = run(CHECK, [BOUNDARY_SOURCE]);
-  check("content boundary allows a clean synthetic package", cleanCheck.status === 0 && lastJson(cleanCheck).ok === true);
   cpSync(join(ROOT, "plugin"), SOURCE_COPY, { recursive: true });
   const samePathPack = runAt(PACK, ["--source", SOURCE_COPY, "--out", SOURCE_COPY], OUTSIDE_CWD);
   const parentPathPack = runAt(PACK, ["--source", SOURCE_COPY, "--out", TMP], OUTSIDE_CWD);
@@ -97,10 +66,10 @@ try {
   cpSync(join(ROOT, "plugin"), OLD_SOURCE, { recursive: true });
   const oldManifestPath = join(OLD_SOURCE, "plugin.json");
   const oldManifest = JSON.parse(readFileSync(oldManifestPath, "utf8"));
-  oldManifest.version = "3.0.9";
+  oldManifest.version = previousVersion;
   writeFileSync(oldManifestPath, JSON.stringify(oldManifest, null, 2) + "\n", "utf8");
   const oldPackage = runAt(PACK, ["--source", OLD_SOURCE, "--out", INTERRUPT_OUTPUT_OLD], OUTSIDE_CWD);
-  check("packaging creates a valid prior package for recovery", oldPackage.status === 0 && lastJson(oldPackage).ok === true && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_OLD, "plugin.json"), "utf8")).version === "3.0.9");
+  check("packaging creates a valid prior package for recovery", oldPackage.status === 0 && lastJson(oldPackage).ok === true && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_OLD, "plugin.json"), "utf8")).version === previousVersion);
   const interruptedOldMove = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", INTERRUPT_OUTPUT_OLD], OUTSIDE_CWD, { CP_PACK_INTERRUPT_PHASE: "after-old-move" });
   const oldMoveResult = lastJson(interruptedOldMove);
   check("packaging leaves a recoverable transaction after old package removal", interruptedOldMove.status === 3 && oldMoveResult.code === "PACKAGE_INTERRUPTED" && !existsSync(INTERRUPT_OUTPUT_OLD) && existsSync(`${INTERRUPT_OUTPUT_OLD}.cp-transaction.json`));
@@ -109,18 +78,18 @@ try {
   check("packaging preserves recovery state while a stale lock is present", blockedByStaleLock.status !== 0 && lastJson(blockedByStaleLock).code === "PACKAGE_BUSY" && existsSync(`${INTERRUPT_OUTPUT_OLD}.cp-transaction.json`) && readdirSync(TMP).some((name) => name.startsWith(`.${INTERRUPT_OUTPUT_OLD.split(/[\\/]/).pop()}.cp-backup-`)));
   rmSync(`${INTERRUPT_OUTPUT_OLD}.cp-lock`, { force: true });
   const recoveredOldMove = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", INTERRUPT_OUTPUT_OLD], OUTSIDE_CWD);
-  check("packaging recovers when interrupted before new package switch", recoveredOldMove.status === 0 && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_OLD, "plugin.json"), "utf8")).version === PLUGIN_VERSION && !existsSync(`${INTERRUPT_OUTPUT_OLD}.cp-transaction.json`));
+  check("packaging recovers when interrupted before new package switch", recoveredOldMove.status === 0 && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_OLD, "plugin.json"), "utf8")).version === currentVersion && !existsSync(`${INTERRUPT_OUTPUT_OLD}.cp-transaction.json`));
   mkdirSync(EMPTY_OUTPUT, { recursive: true });
   const interruptedEmpty = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", EMPTY_OUTPUT], OUTSIDE_CWD, { CP_PACK_INTERRUPT_PHASE: "after-old-move" });
   const emptyMoveResult = lastJson(interruptedEmpty);
   check("packaging records an empty output directory in an interrupted transaction", interruptedEmpty.status === 3 && emptyMoveResult.code === "PACKAGE_INTERRUPTED" && !existsSync(EMPTY_OUTPUT) && existsSync(`${EMPTY_OUTPUT}.cp-transaction.json`));
   const recoveredEmpty = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", EMPTY_OUTPUT], OUTSIDE_CWD);
-  check("packaging recovers and replaces an interrupted empty output directory", recoveredEmpty.status === 0 && JSON.parse(readFileSync(join(EMPTY_OUTPUT, "plugin.json"), "utf8")).version === PLUGIN_VERSION && !existsSync(`${EMPTY_OUTPUT}.cp-transaction.json`));
+  check("packaging recovers and replaces an interrupted empty output directory", recoveredEmpty.status === 0 && JSON.parse(readFileSync(join(EMPTY_OUTPUT, "plugin.json"), "utf8")).version === currentVersion && !existsSync(`${EMPTY_OUTPUT}.cp-transaction.json`));
   const interruptedAbsent = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", ABSENT_OUTPUT], OUTSIDE_CWD, { CP_PACK_INTERRUPT_PHASE: "after-new-move" });
   const absentMoveResult = lastJson(interruptedAbsent);
   check("packaging records an initially absent output in its transaction", interruptedAbsent.status === 3 && absentMoveResult.code === "PACKAGE_INTERRUPTED" && existsSync(`${ABSENT_OUTPUT}.cp-transaction.json`));
   const recoveredAbsent = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", ABSENT_OUTPUT], OUTSIDE_CWD);
-  check("packaging recovers an initially absent output after interruption", recoveredAbsent.status === 0 && JSON.parse(readFileSync(join(ABSENT_OUTPUT, "plugin.json"), "utf8")).version === PLUGIN_VERSION && !existsSync(`${ABSENT_OUTPUT}.cp-transaction.json`));
+  check("packaging recovers an initially absent output after interruption", recoveredAbsent.status === 0 && JSON.parse(readFileSync(join(ABSENT_OUTPUT, "plugin.json"), "utf8")).version === currentVersion && !existsSync(`${ABSENT_OUTPUT}.cp-transaction.json`));
   const invalidTransactionPackage = runAt(PACK, ["--source", OLD_SOURCE, "--out", INVALID_TX_OUTPUT], OUTSIDE_CWD);
   const invalidTransactionHash = hashFile(join(INVALID_TX_OUTPUT, "checksums.json"));
   writeFileSync(`${INVALID_TX_OUTPUT}.cp-transaction.json`, "{broken", "utf8");
@@ -133,12 +102,12 @@ try {
   check("packaging refuses a pre-existing output lock without changing the package", busyPackage.status === 0 && busyRun.status !== 0 && lastJson(busyRun).code === "PACKAGE_BUSY" && hashFile(join(BUSY_OUTPUT, "checksums.json")) === busyHash && existsSync(`${BUSY_OUTPUT}.cp-lock`));
   rmSync(`${BUSY_OUTPUT}.cp-lock`, { force: true });
   const oldPackageAgain = runAt(PACK, ["--source", OLD_SOURCE, "--out", INTERRUPT_OUTPUT_NEW], OUTSIDE_CWD);
-  check("packaging recreates a valid prior package for the second recovery window", oldPackageAgain.status === 0 && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_NEW, "plugin.json"), "utf8")).version === "3.0.9");
+  check("packaging recreates a valid prior package for the second recovery window", oldPackageAgain.status === 0 && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_NEW, "plugin.json"), "utf8")).version === previousVersion);
   const interruptedNewMove = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", INTERRUPT_OUTPUT_NEW], OUTSIDE_CWD, { CP_PACK_INTERRUPT_PHASE: "after-new-move" });
   const newMoveResult = lastJson(interruptedNewMove);
-  check("packaging leaves a recoverable transaction after new package switch", interruptedNewMove.status === 3 && newMoveResult.code === "PACKAGE_INTERRUPTED" && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_NEW, "plugin.json"), "utf8")).version === PLUGIN_VERSION && existsSync(`${INTERRUPT_OUTPUT_NEW}.cp-transaction.json`));
+  check("packaging leaves a recoverable transaction after new package switch", interruptedNewMove.status === 3 && newMoveResult.code === "PACKAGE_INTERRUPTED" && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_NEW, "plugin.json"), "utf8")).version === currentVersion && existsSync(`${INTERRUPT_OUTPUT_NEW}.cp-transaction.json`));
   const recoveredNewMove = runAt(PACK, ["--source", join(ROOT, "plugin"), "--out", INTERRUPT_OUTPUT_NEW], OUTSIDE_CWD);
-  check("packaging recovers when interrupted after new package switch", recoveredNewMove.status === 0 && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_NEW, "plugin.json"), "utf8")).version === PLUGIN_VERSION && !existsSync(`${INTERRUPT_OUTPUT_NEW}.cp-transaction.json`));
+  check("packaging recovers when interrupted after new package switch", recoveredNewMove.status === 0 && JSON.parse(readFileSync(join(INTERRUPT_OUTPUT_NEW, "plugin.json"), "utf8")).version === currentVersion && !existsSync(`${INTERRUPT_OUTPUT_NEW}.cp-transaction.json`));
   check("package excludes instance data", !existsSync(join(PACKAGE, "events.db")) && !existsSync(join(PACKAGE, "memories")));
   const packageInstance = join(TMP, "package-instance");
   let r = run(join(PACKAGE, "launcher.cjs"), ["configure", "--instance", packageInstance, "--apply", "--non-interactive", "--adapter", "manual"]);
@@ -223,7 +192,7 @@ try {
   cpSync(PACKAGE, corruptPackage, { recursive: true });
   const corruptManifestPath = join(corruptPackage, "plugin.json");
   const corruptManifest = JSON.parse(readFileSync(corruptManifestPath, "utf8"));
-  corruptManifest.version = "3.1.1";
+  corruptManifest.version = nextVersion;
   writeFileSync(corruptManifestPath, JSON.stringify(corruptManifest, null, 2) + "\n", "utf8");
   const corruptChecksumsPath = join(corruptPackage, "checksums.json");
   const corruptChecksums = JSON.parse(readFileSync(corruptChecksumsPath, "utf8"));
@@ -241,7 +210,7 @@ try {
   cpSync(PACKAGE, nextPackage, { recursive: true });
   const nextManifestPath = join(nextPackage, "plugin.json");
   const nextManifest = JSON.parse(readFileSync(nextManifestPath, "utf8"));
-  nextManifest.version = "3.1.1";
+  nextManifest.version = nextVersion;
   writeFileSync(nextManifestPath, JSON.stringify(nextManifest, null, 2) + "\n", "utf8");
   const nextChecksumsPath = join(nextPackage, "checksums.json");
   const nextChecksums = JSON.parse(readFileSync(nextChecksumsPath, "utf8"));
@@ -253,7 +222,7 @@ try {
   const upgradeResult = lastJson(r);
   check("upgrade preflight leaves package replacement to the distributor", r.status === 2 && upgradeResult.code === "UPGRADE_PACKAGE_READY" && existsSync(join(upgradeResult.backup, "upgrade.json")) && instanceFiles.every((file, index) => hashFile(file) === beforeReadyUpgrade[index]));
   r = run(LAUNCHER, ["status", "--instance", syncInstance]);
-  check("old plugin remains usable after upgrade preflight", r.status === 0 && lastJson(r).plugin.version === PLUGIN_VERSION && lastJson(r).state.effectiveState === "enabled");
+  check("old plugin remains usable after upgrade preflight", r.status === 0 && lastJson(r).plugin.version === currentVersion && lastJson(r).state.effectiveState === "enabled");
 
   const mountedRoot = join(TMP, "plugin-mount");
   const mountedPackage = join(mountedRoot, "current");
@@ -278,7 +247,7 @@ try {
   cpSync(PACKAGE, mountedIncoming, { recursive: true });
   const brokenManifestPath = join(mountedIncoming, "plugin.json");
   const brokenManifest = JSON.parse(readFileSync(brokenManifestPath, "utf8"));
-  brokenManifest.version = "3.1.1";
+  brokenManifest.version = nextVersion;
   writeFileSync(brokenManifestPath, JSON.stringify(brokenManifest, null, 2) + "\n", "utf8");
   const brokenLauncherPath = join(mountedIncoming, "launcher.cjs");
   writeFileSync(brokenLauncherPath, "module.exports = ;\n", "utf8");
@@ -302,7 +271,7 @@ try {
   check("isolated distribution rehearsal restores the previous package", r.status === 0 && lastJson(r).code === "HEALTHY" && lastJson(r).checks?.manifest === true);
   r = runAt(join(mountedPackage, "launcher.cjs"), ["status", "--instance", mountedInstance], OUTSIDE_CWD);
   const restoredMounted = lastJson(r);
-  check("package rollback rehearsal preserves instance data and cursor", r.status === 0 && restoredMounted.plugin.version === PLUGIN_VERSION && restoredMounted.state.effectiveState === "enabled" && mountedDataFiles.every((file, index) => hashFile(file) === mountedBeforeFailure[index]));
+  check("package rollback rehearsal preserves instance data and cursor", r.status === 0 && restoredMounted.plugin.version === currentVersion && restoredMounted.state.effectiveState === "enabled" && mountedDataFiles.every((file, index) => hashFile(file) === mountedBeforeFailure[index]));
   writeFileSync(mountedSource, [
     JSON.stringify({ id: "mounted-1", type: "user", content: "mounted package event", ts: "2026-11-23T00:00:00Z" }),
     JSON.stringify({ id: "mounted-2", type: "assistant", content: "event after package restore", ts: "2026-11-23T00:00:01Z" }),

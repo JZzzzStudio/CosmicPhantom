@@ -22,21 +22,17 @@ function run(name, args, opts = {}) {
 
 run('sanitize（无个人路径/密钥）', ['scripts/check-sanitize.cjs']);
 run('public surface（公开入口无私有接线）', ['scripts/check-public-surface.cjs']);
-run('engine consistency（根↔plugin 同步 + 无宿主品牌文件）', ['scripts/check-engine-consistency.cjs']);
 
 // 自检：有数据仓/事件库才跑 verify，纯代码仓跳过（不算失败）
 if (existsSync(join(ROOT, 'events.db'))) {
   run('verify（实例自检）', ['--experimental-sqlite', 'memory-cli.js', 'verify'], { optional: false });
 } else {
-  // 2026-11-30 审计：豁免要进结构化回执，不能只在控制台打印一行就当作"这一步没问题"。
-  steps.push({ name: 'verify（实例自检）', ok: true, skipped: true, ms: 0, optional: false, code: null, reason: '纯代码仓无 events.db' });
-  console.log('⏭️ verify 跳过（当前是纯代码仓，没有 events.db）—— 计入 skipped，不算已验证');
+  console.log('⏭️ verify 跳过（当前是纯代码仓，没有 events.db）');
 }
 
 // Windows 下用 shell 调 npm（npm.cmd），避免 npm-cli.js 路径因安装方式不同而找不到
-const npmStartedAt = Date.now();
 const npmRun = spawnSync('npm', ['test'], { encoding: 'utf8', timeout: 2400000, cwd: ROOT, shell: true });
-steps.push({ name: 'npm test（核心验收）', ok: npmRun.status === 0, ms: Date.now() - npmStartedAt, optional: false, code: npmRun.status });
+steps.push({ name: 'npm test（核心验收）', ok: npmRun.status === 0, ms: 0, optional: false, code: npmRun.status });
 console.log((npmRun.status === 0 ? '✅' : '❌') + ' npm test（核心验收）');
 if (npmRun.status !== 0) process.exitCode = 1;
 

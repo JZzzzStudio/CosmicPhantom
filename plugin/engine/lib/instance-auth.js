@@ -85,15 +85,26 @@ export function clearGrant(root) {
   rmSync(grantFile(root), { force: true });
 }
 
+function agentRequired() {
+  return {
+    ok: false,
+    code: "AUTH_AGENT_REQUIRED",
+    error: "私有实例需要当前宿主提供具体的 Agent 标识",
+    hint: "将 CP_AGENT 设为当前宿主的标识，并用同一标识运行 memory-cli.js auth login --agent <id>",
+  };
+}
+
 export function verifyGrant(root, { agent = "unknown", now = new Date(), policy = readPolicy(root) } = {}) {
   if (!policy.private) return { ok: true, private: false };
   if (policy.error) return { ok: false, code: "PRIVATE_POLICY_INVALID", error: policy.error, policy: policy.file };
+  const currentAgent = normalizeAgent(agent);
+  if (currentAgent === "unknown") return agentRequired();
   const grant = readGrant(root);
   if (!grant) return { ok: false, code: "AUTH_REQUIRED", error: "私有实例没有本会话授权票据", hint: "运行 memory-cli.js auth login --agent <id>（需要已登录的 gh）" };
   if (grant.corrupt) return { ok: false, code: "AUTH_GRANT_INVALID", error: "授权票据无法解析", hint: "重新运行 auth login" };
   if (grant.version !== GRANT_VERSION) return { ok: false, code: "AUTH_GRANT_VERSION", error: "授权票据版本不受支持" };
   if (grant.machine !== machineId()) return { ok: false, code: "AUTH_MACHINE_MISMATCH", error: "授权票据属于另一台机器，需要重验" };
-  if (normalizeAgent(grant.agent) !== normalizeAgent(agent)) return { ok: false, code: "AUTH_AGENT_MISMATCH", error: "授权票据属于另一个 Agent 会话（票据 " + normalizeAgent(grant.agent) + "，当前 " + normalizeAgent(agent) + "），需要重验" };
+  if (normalizeAgent(grant.agent) !== currentAgent) return { ok: false, code: "AUTH_AGENT_MISMATCH", error: "授权票据属于另一个 Agent 会话（票据 " + normalizeAgent(grant.agent) + "，当前 " + currentAgent + "），需要重验" };
   if (policy.repo && grant.repo !== policy.repo) return { ok: false, code: "AUTH_REPO_MISMATCH", error: "授权票据的仓库与实例标记不一致" };
   const expires = Date.parse(String(grant.expires_at || ""));
   if (!Number.isFinite(expires)) return { ok: false, code: "AUTH_GRANT_INVALID", error: "授权票据缺少有效到期时间" };
@@ -149,6 +160,8 @@ export function verifyGitHub({ repo, owner = null, ghBin = process.env.CP_GH_BIN
 }
 
 export function login(root, { agent = "unknown", repo, owner, ttlHours = DEFAULT_TTL_HOURS, ghBin } = {}) {
+  const currentAgent = normalizeAgent(agent);
+  if (currentAgent === "unknown") return agentRequired();
   const current = readPolicy(root);
   const targetRepo = String(repo || current.repo || "");
   if (!targetRepo) return { ok: false, code: "REPO_REQUIRED", error: "私有实例授权需要 owner/name 仓库" };
@@ -165,7 +178,7 @@ export function login(root, { agent = "unknown", repo, owner, ttlHours = DEFAULT
     github_user: check.user,
     permissions: { push: check.repo.permissions.push === true, admin: check.repo.permissions.admin === true },
     machine: machineId(),
-    agent: normalizeAgent(agent),
+    agent: currentAgent,
     verified_at: now.toISOString(),
     expires_at: new Date(now.getTime() + hours * 3600 * 1000).toISOString(),
     nonce: randomBytes(8).toString("hex"),

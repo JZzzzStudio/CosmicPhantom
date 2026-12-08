@@ -3,6 +3,7 @@
 > 建立：2026-10-28 ｜ 来源：吸收 mattpocock/skills 的 grilling / to-spec / to-tickets / implement
 > 定位：需求到交付的主干流程。与 `requirement-clarify.md`（怎么问）、`rules.md`（硬纪律）、`wrap-up.cjs`（怎么收）分工，不重复。
 > 核心原则：**规格是承诺，票据是路径，证据是完成。**
+> 修改：2026-12-09 CONTEXT 非真源、唯一真源=AUTHORITY.md（用户 2026-12-08 裁决）
 
 ## 一、四段与产物
 
@@ -46,7 +47,7 @@
 
 纪律：
 - 不为凑轮次问已知答案；不把事实问题伪装成决策问题。
-- 术语冲突当场指出；共识立即写回 `.context/CONTEXT.md`。
+- 术语冲突当场指出；共识立即走确认门转卡进权威树（AUTHORITY.md，唯一真源），不写 CONTEXT（已废除写入目标）。
 - 难逆决策（难回退 + 不看会困惑 + 真有取舍）→ 决策卡，不建 ADR（2026-08-12 用户拍板）。
 
 ## 四、② 规格（Spec）
@@ -130,8 +131,8 @@ node work.cjs close <slug>
 | 机制 | 关系 |
 |---|---|
 | `requirement-clarify.md` | 本文件的①段细则；前沿轮是它的"大设计模式" |
-| `.context/CONTEXT.md` | 术语唯一真源；spec 用词必须与之一致 |
-| 三域候选（`candidate distill-events`） | 难逆决策经确认后成为活跃记忆；spec 引用 memory id，不建 ADR |
+| `.context/CONTEXT.md` | 领域共享语言（术语/关系/约束），**不是真源**；spec 用词必须与之一致。唯一真源是 `AUTHORITY.md`（权威树） |
+| 决策卡（`decision-cards.js`） | 难逆决策的载体；spec 引用 id，不建 ADR |
 | TaskCreate / Todo | 会话提醒；**work 票据才是真源**，Todo 只投影"今天要做的票" |
 | `current-state.json` | 记"当前 work 项 + 下一张票"，不复制票据全文 |
 | `core/rules.md` §4.15/§4.16 | 票据 done 的证据标准 |

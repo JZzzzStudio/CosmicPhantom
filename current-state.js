@@ -14,8 +14,8 @@ import { renderStateBlock } from "./lib/state-render.js";
 
 export const STATE_FILE = "current-state.json";
 export const STATUS_VALUES = ["active", "blocked", "paused", "completed"];
-const ARRAY_FIELDS = ["completed", "nextActions", "blockers", "decisions", "workingFiles", "verification"];
-const STRING_FIELDS = ["status", "objective", "summary"];
+const ARRAY_FIELDS = ["completed", "nextActions", "blockers", "decisions", "workingFiles", "verification", "doNot"];
+const STRING_FIELDS = ["status", "objective", "summary", "doneWhen", "verifyCmd"];
 const MAX_STRING = 4000;
 // 文件安全上限，不是内容规则（2026-12-02）：待办/阻塞的“条数上限”属于编辑决策，已移除；
 //   这里只防止异常调用把状态文件写成不可读的巨型数组。
@@ -23,9 +23,13 @@ const MAX_ITEMS = 500;
 // 内容纪律(2026-08-17 定,2026-08-29 实装字节级硬校验;2026-09-09 summary 改字符制 ≤100 字):防注入膨胀。
 //   只校验 patch 传入的字段——存量超标不阻塞不相关字段的 update。
 //   单位:summary 按字符(中英同权,100 字≈300B,用户拍板放宽);objective 按字节(250B)。
+// 2026-12-07 加 doneWhen/verifyCmd（T2 实证）：5 题接力测试里「完成判定」「验证方式」只能答 UNKNOWN——
+//   目标只有一句话，没有可检查的验收条件；这两个字段是“可执行”与“读起来连贯”的分界。
 const DISCIPLINE = {
   summary: { unit: "chars", max: 100 },
   objective: { unit: "bytes", max: 250 },
+  doneWhen: { unit: "bytes", max: 240 },
+  verifyCmd: { unit: "bytes", max: 240 },
 };
 const byteLen = (s) => Buffer.byteLength(s, "utf8");
 
@@ -39,9 +43,12 @@ export function emptyState() {
     status: "paused",
     objective: "",
     summary: "",
+    doneWhen: "",
+    verifyCmd: "",
     completed: [],
     nextActions: [],
     blockers: [],
+    doNot: [],
     decisions: [],
     workingFiles: [],
     verification: [],
@@ -94,7 +101,11 @@ export function validateState(value) {
   if (!Number.isInteger(value.revision) || value.revision < 0) errors.push("revision must be a non-negative integer");
   if (!STATUS_VALUES.includes(value.status)) errors.push(`status must be one of ${STATUS_VALUES.join(", ")}`);
   for (const field of ["objective", "summary"]) if (!isText(value[field])) errors.push(`${field} must be a string <= ${MAX_STRING} characters`);
+  // doneWhen/verifyCmd 可选：旧状态文件没有这两个键也必须合法（向后兼容）。
+  for (const field of ["doneWhen", "verifyCmd"]) if (value[field] !== undefined && !isText(value[field])) errors.push(`${field} must be a string <= ${MAX_STRING} characters`);
   for (const field of ARRAY_FIELDS) {
+    // doNot 是 2026-12-07 新增的可选字段：旧状态文件没有这个键也必须合法（向后兼容）。
+    if (field === "doNot" && value[field] === undefined) continue;
     if (!Array.isArray(value[field])) { errors.push(`${field} must be an array`); continue; }
     if (value[field].length > MAX_ITEMS) errors.push(`${field} exceeds ${MAX_ITEMS} items`);
     if (value[field].some(item => !isText(item))) errors.push(`${field} items must be strings <= ${MAX_STRING} characters`);

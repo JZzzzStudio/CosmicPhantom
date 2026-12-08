@@ -18,8 +18,8 @@ import { renderStateBlock } from "./lib/state-render.js";
 
 const POLICY_FILE = "reply-policy.json";
 const MANIFEST_FILE = "resume-manifest.json";
-// 2026-09-16 补入 .context/CONTEXT.md 与 MEMORY.md：两者是"领域共享语言/画像"的注入真源，
-//   原清单只含规则三件套 → 改了这两个文件 source-status 照样报 fresh（胶囊失警）。
+// 2026-09-16 补入 .context/CONTEXT.md 与 MEMORY.md 做漂移检测（改了这两个文件 source-status 会报 stale，防胶囊失警）。
+//   2026-12-09：CONTEXT 废除写入目标，共享语言转知识域卡进 AUTHORITY（唯一真源）；此处仅保留文件哈希用于失警，不再视 CONTEXT 为真源。
 const SOURCE_FILES = ["core/rules.md", "core/reply-style.md", POLICY_FILE, ".context/CONTEXT.md", "MEMORY.md"];
 const DEFAULT_BYTES = 4000;   // 兜底值；2026-09-01 起真实口径统一读 inject.config.json recoveryBytes（消除双口径：原此处 4000 vs inject 链 4500）
 
@@ -210,12 +210,12 @@ export function refreshManifest(root, actor = "resume-context") {
 
 function renderPolicy(policy) {
   const rules = policy.rules.map(rule => `- ${xml(rule)}`).join("\n");
-  const forbidden = policy.forbidden.map(word => `- ${xml(word)}`).join("\n");
+  const forbidden = (policy.forbidden || []).map(word => `- ${xml(word)}`).join("\n");
   return [
     "【回复门禁】",
-    xml(policy.opening || "先给结论，再给理由。"),
+    xml(policy.opening || "先复述理解并确认，再给结论。"),
     rules,
-    `禁用词：\n${forbidden}`,
+    forbidden ? `禁用词：\n${forbidden}` : "禁用词：不设固定禁用词；空话、纯附和仍算内容空。",
   ].join("\n");
 }
 

@@ -1,204 +1,223 @@
-<p align="center">
-  <img src="docs/assets/banner.svg" alt="Cosmic Phantom — local-first, confirmation-gated memory for AI agents" width="100%">
-</p>
-
-<p align="center">
-  <b>让 Agent 记住该记的，记错后真正改过来。</b><br>
-  本地优先 · 确认后生效 · 可回放 · 可审计
-</p>
-
-<p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/node-%E2%89%A522.5-339933?logo=node.js&logoColor=white" alt="Node >= 22.5">
-  <img src="https://img.shields.io/badge/MCP-17%20tools-5eead4" alt="MCP: 17 tools">
-  <img src="https://img.shields.io/badge/data-local--only-111a30" alt="Data stays local">
-</p>
-
-<p align="center">中文 · <a href="README.en.md">English</a></p>
+<div align="center">
+  <img src="docs/assets/hero-banner.jpg" width="100%" alt="Cosmic Phantom — 让 Agent 记住该记的，记错后真正改过来">
+  <h1>Cosmic Phantom</h1>
+  <p><b>让 Agent 记住该记的，记错后真正改过来。</b></p>
+  <p>
+    <a href="docs/RELEASES.md"><img src="https://img.shields.io/badge/version-1.02-5B8DEF?style=flat-square" alt="version 1.02"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-7A5CFA?style=flat-square" alt="MIT"></a>
+    <img src="https://img.shields.io/badge/node-22.5%2B-5B8DEF?style=flat-square" alt="Node 22.5+">
+    <img src="https://img.shields.io/badge/local--first-yes-7A5CFA?style=flat-square" alt="local first">
+    <img src="https://img.shields.io/badge/LLM--free-hot--path-22D3EE?style=flat-square" alt="hot path LLM-free">
+  </p>
+  <p><a href="README.en.md">English</a> · <a href="docs/AGENT-CONFIG.md">接入指南</a> · <a href="docs/ARCHITECTURE.md">架构</a> · <a href="docs/RELEASES.md">版本规则</a></p>
+</div>
 
 ---
 
-## 30 秒看懂
+新会话开场，又得把定好的事重新交代一遍？Agent 把一句临时说法、一个误解或一条过期决策带进下一次工作，你只能反复纠正同一个错？
 
-- **原始证据先落库**：每条会话先进入 `events.db`，可回放、可导出、不改写。
-- **候选不生效**：提取出来的内容待在 `candidates/`，用户确认后才进入活跃记忆。
-- **答案能回到原话**：检索结果带 `source_ref`，能回到记忆卡、日志和原始事件。
+Cosmic Phantom（CP）是一个**本地优先的单人记忆引擎**：长期记忆**生效前可确认、出错后可纠正**，并验证旧内容不再继续误导。它不绑定任何主流 Agent——换宿主、换模型、压缩上下文，该记住的事仍在。
 
-| 没有 CP | 有 CP |
+## 🧭 30 秒看懂
+
+```mermaid
+flowchart LR
+    A["你说一次"] --> B["CP 保守提纯成候选"]
+    B --> C["你明确确认"]
+    C --> D["下次开工自动带上"]
+    C -.-> E["纠正后旧版立刻停用"]
+    classDef you fill:#E8F0FE,stroke:#5B8DEF,color:#1A3E72
+    classDef gate fill:#F3E8FD,stroke:#7A5CFA,color:#3B1A6B
+    classDef mem fill:#E6F4EA,stroke:#34A853,color:#0D3B1E
+    class A,C you
+    class B,E gate
+    class D mem
+```
+
+## ✨ 它解决什么
+
+| 你遇到的 | CP 怎么做 |
 |---|---|
-| 新会话重新交代已经决定过的事 | 接力状态和已确认记忆自动恢复 |
-| 一次临时说法被当成长期事实 | 候选先隔离，确认后才生效 |
-| 记错了只能反复纠正 | 纠错绑定当前版本，旧版本停止参与检索 |
-| 说不清 Agent 为什么这么答 | 每个结果都能展开到来源 |
+| 跨会话遗忘 | 目标、下一步、阻塞存在 CP 里；接上 MCP 或宿主适配层后，新会话开场自动带出接力状态。 |
+| 记忆越堆越乱 | 候选先隔离，你明确确认后才成为活跃记忆；未确认内容不会悄悄影响 Agent。 |
+| 纠正了还出现 | 纠正后旧版本标为被取代，并沿来源与版本关系验证它不再作为有效结果出现。 |
+| 不知道 Agent 在想什么 | 每条结果都能回溯到记忆卡、工作日志和原始事件。 |
+| 模型不可靠 | 热路径只用确定性词法检索，不调用在线模型；可选向量层缺失时显式降级。 |
+| 出错后难排查 | 格式、来源覆盖、派生层漂移、隐私出口、降级统计、最近成功摄取时间，都有检查入口。 |
 
-<p align="center">
-  <img src="docs/assets/demo.gif" alt="Cosmic Phantom demo: 13 checks" width="80%">
-</p>
+## 🧱 三条硬规则
 
-## 它解决什么问题
+- **确认门**：候选与活跃记忆物理分离；没确认的不进检索，也不进注入。
+- **单一真源**：`AUTHORITY.md` 权威树是唯一对 Agent 的权威产物；接入端只连 CP，不自留记忆副本。
+- **失败显式化**：回退、缺件、低证据、冲突都报出来，不装成成功。
 
-长期使用 Agent 的人都会遇到同一组问题：上下文窗口会丢，摘要会漂，临时说法会被当成决定，旧结论会继续误导新任务。
+<details>
+<summary>还有两条</summary>
 
-CP 不是“让 Agent 多记一点”，而是把长期记忆拆成三层，并给每一层明确边界：
+- **原始记录优先**：`events.db` 只追加事件或审计墓碑，正常流程不改写原始行。
+- **热路径零 LLM**：检索与注入不调用在线模型。
 
-1. **证据层**：原始事件，只追加，可重放。
-2. **候选层**：从证据里提取的内容，默认不生效。
-3. **活跃层**：用户确认过的记忆，有版本、有来源、可纠错。
+</details>
 
-## 怎么工作
+## 🚀 快速开始
 
-<p align="center">
-  <img src="docs/assets/architecture.svg" alt="Cosmic Phantom architecture" width="100%">
-</p>
-
-```text
-Agent
-  ↓ MCP / CLI / hooks
-events.db（原始事件）
-  ↓ 可重放投影
-daily/（按日期的工作日志）
-  ↓ 提取
-candidates/（待确认，不参与默认检索）
-  ↓ 用户确认
-domains/（project / preference / knowledge）
-  ↓ 检索 + 证据准入
-有界注入（身份卡 / 恢复胶囊 / 相关记忆）
-```
-
-三个域默认这样使用：
-
-| 域 | 默认范围 | 用途 |
-|---|---|---|
-| `project` | `workspace` | 当前项目目标、决定、阻塞、下一步 |
-| `preference` | `global` | 跨项目偏好、回复风格、长期规则 |
-| `knowledge` | 显式检索 | 资料、引用、领域知识 |
-
-## 快速开始
-
-前提：Node.js 22.5+、Git。没有 GPU 也能用；本地向量是可选增强，缺省走词法检索。
+前提：Node.js 22.5+、Git。GPU 不是必需条件。
 
 ```bash
-git clone https://github.com/JZzzzStudio/cosmic-phantom.git
-cd CosmicPhantom
-npm run demo:memory
+git clone https://github.com/JZzzzStudio/CosmicPhantom.git CosmicPhantom
+cd cosmic-phantom
+npm install
+
+node --experimental-sqlite memory-cli.js verify --root .   # 代码仓自检，不带入个人数据
+npm test                                                   # 核心测试
+
+node --experimental-sqlite memory-cli.js verify --root <CP_ROOT>   # 连接已有实例
+node resume-context.js fingerprint --root <CP_ROOT>
 ```
 
-演示只用合成数据，结束后清理临时实例，不写你的真实目录。逐步说明见 [首条记忆演示](docs/FIRST-MEMORY.md)。
+<details>
+<summary>宿主适配层与可选向量模型</summary>
 
-### 接入你的 Agent
+宿主适配层在会话内摄取消息与工具调用，开工时注入现行记忆，不起后台进程；参考实现按宿主另行提供。工作进程需 Node 22.5+（含 `node:sqlite`）。实例根可用 `CP_ROOT` 指定。`inject.config.json` 的 `alwaysInject` 填本实例的 `memory_id`，这些记忆会在每个会话开工时固定注入。
 
-CP 是标准 MCP 服务器。安装器会把启动命令注册到宿主，并验证真的拉起了 17 个工具：
+向量层为可选增强：准备模型时跑 `node embed.js fetch --root <CP_ROOT>` 与 `node embed.js build --root <CP_ROOT>`；未重建或覆盖不齐时，检索显式降级回词法，不假装有语义增强。
 
-```bash
-npx cosmic-phantom install --root <实例目录> --agent <agent-id>
-npx cosmic-phantom verify --root <实例目录>
+</details>
+
+## 🗃️ 数据分层
+
+`AUTHORITY.md` 权威树是**唯一真源**——任何 Agent 直接读它即可全量装载当前有效事实。它由确定性脚本从已确认活跃记忆与接力状态重铸；`events.db` 是原始证据层，不直接装载；其余皆为可重建投影。
+
+```mermaid
+flowchart TB
+    subgraph SRC["构建来源（事实层）"]
+        M[("domains/<br/>三域活跃记忆")]
+        S[("current-state.json<br/>接力状态")]
+    end
+    E[("events.db<br/>原始证据层")]
+    A["AUTHORITY.md 权威树<br/>唯一真源 · Agent 全量装载"]
+    subgraph DER["可重建派生层"]
+        D["daily/ 日期投影"]
+        I["memory-index.db 索引"]
+        V["embedding-db 向量（可选）"]
+    end
+    M --> A
+    S --> A
+    E --> D
+    E -. 证据 .-> M
+    M --> I
+    M -.-> V
+    classDef src fill:#E8F0FE,stroke:#5B8DEF,color:#1A3E72
+    classDef ev fill:#F3E8FD,stroke:#7A5CFA,color:#3B1A6B
+    classDef truth fill:#E6F4EA,stroke:#34A853,color:#0D3B1E
+    classDef derived fill:#F8F9FA,stroke:#9AA0A6,color:#3C4043
+    class M,S src
+    class E ev
+    class A truth
+    class D,I,V derived
+    style SRC fill:#F7FAFF,stroke:#5B8DEF,color:#1A3E72
+    style DER fill:#FCFCFC,stroke:#9AA0A6,color:#3C4043
 ```
 
-- 宿主矩阵由 [`add-mcp`](https://www.npmjs.com/package/add-mcp) 维护，覆盖 Claude Code、Codex、Cursor、VS Code、Windsurf、Cline 等 25 个宿主
-- 安装器会先备份配置，只合并 `cosmic-phantom` 一条，写后回读，失败自动回滚
-- 安装完成后必须**彻底退出宿主并重新启动**；已有会话不会热加载 MCP
-- 安装器源码在 [`npm/`](npm/)，npm 包尚未发布时可直接在 `npm/` 下运行 `node cli.cjs`
+候选先落在 `candidates/unclassified/` 或 `domains/*/candidates/`，你确认后进入三域活跃记忆；拒绝也留审计。派生层不能反向覆盖原始事件或未经确认的记忆。
 
-如果你只需要手动配置，MCP 启动命令是：
+## 🔎 检索与证据
 
-```bash
-<node> --experimental-sqlite <实例>/resources/mcp-server/index.js --root <实例>
+- **词法检索为默认**：负责明确词面、中文单字、时间、作用域、流程与规则信号；默认只检索项目域（workspace）与偏好域（global）。
+- **证据准入**：排序分数不等于答案。区分 `answerable`、`low_coverage`、`no_evidence`，无证据时不给内容。
+- **渐进展开**：先给记忆卡，需要时再回链工作日志与原始事件。
+- **安全边界**：待确认候选、敏感原文、不适用作用域，不进入默认模型面。
+
+## 🧠 怎么接
+
+任何接入端只做四件事：写入统一事件、按需读取、把你确认的候选提升为活跃记忆、会话结束时提交接力状态。接入差异在适配层，不改 CP 的真源、确认门与检索契约。
+
+| 方式 | 说明 |
+|---|---|
+| **MCP** | 17 个工具，跨宿主标准入口 |
+| **宿主适配层** | 会话内摄取 + 开工注入，不起后台进程（参考实现按宿主提供） |
+| **宿主钩子** | 宿主在会话开始、轮次结束、压缩后等时刻回调 CP |
+| **适配器** | 把 transcript、JSONL 或手动输入转成统一事件 |
+| **CLI** | 命令行手动操作 |
+
+详见 [`docs/AGENT-CONFIG.md`](docs/AGENT-CONFIG.md)。
+
+<details>
+<summary>常用命令</summary>
+
+| 类别 | 命令 |
+|---|---|
+| 检索 | `memory-cli.js search "关键词" --root <CP_ROOT>` |
+| 开工注入 | `node inject.js --compose first --root <CP_ROOT> --bm25-only` |
+| 候选 | `memory-cli.js domains candidate list --root <CP_ROOT>` |
+| 确认 | `memory-cli.js domains candidate confirm --id <ID> --user-confirmed --actor user --root <CP_ROOT>` |
+| 纠错 | `memory-cli.js domains correct --id <memory_id> --content "新正文" --user-confirmed --actor user --root <CP_ROOT>` |
+| 权威树 | `node authority.js build --root <CP_ROOT>`（三域写入后手动重铸） |
+| 健康 | `memory-cli.js verify --root <CP_ROOT>` |
+| 事件 | `events.js status --root <CP_ROOT>` |
+| 指纹 | `resume-context.js fingerprint --root <CP_ROOT>` |
+
+完整命令表见 `memory-cli.js --help`。
+
+</details>
+
+<details>
+<summary>安全与健康检查</summary>
+
+`verify` 检查记忆本身，每一项都对应可重复的证据：
+
+| 检查项 | 说明 |
+|---|---|
+| 格式与关系 | 卡片字段、索引一致性、悬空替代关系、推断类条目不得标为当前 |
+| 派生层漂移 | 恢复清单、蒸馏档案与真源是否一致 |
+| 来源覆盖 | 事件库里的来源是否仍可读；关键缺口顶到第一屏 |
+| 隐私出口 | 非全局作用域内容不得出现在全局注入面 |
+| 降级统计 | fail-open 计数是否一致；有意降级只记账不报红 |
+| 摄取状态 | 最近成功摄取时间、错误出口计数 |
+| 同步状态 | 引擎仓与数据仓是否同步 |
+
+最低验收标准：`npm test` 通过；同集前后对照不下降；失败路径能回退并留痕；`verify` 不把失效机制报成正常。
+
+</details>
+
+<details>
+<summary>仓库结构</summary>
+
+```
+CosmicPhantom/
+├── plugin/           # 通用 Agent 插件（入口、启动器、适配器契约）
+├── resources/        # MCP 服务与资源入口
+├── npm/              # npm 分发入口
+├── schemas/          # 数据契约 schema
+├── skills/           # 可复用技能
+├── scripts/          # 打包、体检与发布工具
+├── tests/            # 确认门、纠错、三域、弃权、脱敏、插件包、空实例、旧存储封存测试
+├── eval/             # 冻结题集、评测器与指标口径
+├── docs/             # 架构、配置、版本规则
+├── core/             # 规则、工作流、项目不变量
+└── lib/              # 可复用校验、同步与 fail-open 模块
 ```
 
-## 三个硬保证
+实例工作与数据层（`work/`、`pro/`、`daily/`、`memories/`、`domains/`、`candidates/`、`archive/`）默认不进公开代码提交。完整说明见 [`DIRECTORY-MAP.md`](DIRECTORY-MAP.md)。
 
-### 1. 确认门
-
-候选确认前不会进入默认检索、注入或身份卡：
-
-```text
-store_memory → candidate（pending）
-preview_candidate_confirmation → previewHash
-confirm_candidates(previewHash, userConfirmed=true) → active
-```
-
-确认前检索为 0 命中，确认后才命中；预览失效时整批拒绝，不做部分写入。
-
-### 2. 来源可追溯
-
-检索结果带来源字段：
-
-```json
-{
-  "id": "ent-...-v1",
-  "source_ref": "legacy:20260811-0018",
-  "source_kind": "legacy_migration",
-  "source": { "legacy_source": "distilled/2026-08-11.md" }
-}
-```
-
-标准事件锚是 `events.db:cp-evt-v2:<hash>`；迁移卡回退到旧号或旧路径，不返回 `null` 蒙混。
-
-### 3. 失败显式
-
-`verify` 会检查卡片字段、来源覆盖、索引漂移、隐私出口、队列积压和 fail-open 计数。失败路径必须留下原因，不能把“没建”报成“正常”，也不能把“降级”报成“成功”。
-
-```bash
-node --experimental-sqlite memory-cli.js verify --root <实例目录>
-```
-
-## 数据在哪
-
-所有数据都在实例目录里，默认 `$HOME/.cosmic-phantom`：
-
-| 路径 | 角色 | 能否重建 |
-|---|---|---|
-| `events.db` | 原始事件真源 | 否，长期保留 |
-| `daily/` | 日期投影 | 是，从事件重放 |
-| `candidates/` | 待确认候选 | 否，保留审阅记录 |
-| `domains/` | 活跃记忆（三域） | 否，受控演化 |
-| `memories/` | 旧版活跃记忆，只读兼容 | 迁移后不再新增 |
-| `current-state.json` | 接力状态 | 否，revision 保护 |
-| `embedding-db/` | 可选向量资源 | 是，可缺省 |
-
-`daily/`、索引和向量不是新的事实来源，不能反向覆盖原始事件或未确认记忆。
-
-## 🔒 隐私与私有实例
-
-- 公开仓只含代码、文档、合成样例和脱敏数字，不含个人会话、实例数据库或凭据
-- 热路径默认不调用云端模型；本地向量缺失时回退词法检索，并报告降级
-- 敏感原文默认保留在本地，可显式撤回；导出默认不复活已脱敏内容
-- 需要把实例绑定到私有仓时，可启用本机票据（机器、Agent、有效期）；未认证只读
-- 票据防的是未认证 Agent 写入，不防本机操作系统用户
-
-### 私有实例（可选）
-
-公开实例默认不要求 GitHub 身份。需要把实例绑定到私有仓时，在实例根启用 `.cp/private.json`：
-
-```bash
-node --experimental-sqlite memory-cli.js auth login   --repo <owner/repo> --owner <github-id> --agent <agent-id> --root <实例>
-```
-
-之后写命令、MCP 写工具和数据同步都会核验本机票据（机器、Agent、有效期）；换 Agent、换机器、过期或任何同步前都要重验。未认证只读，默认不启用私有标记。票据防的是未认证 Agent 写入，不防本机操作系统用户。
+</details>
 
 ## ⚠️ 当前限制
 
-- 单人本地系统，不是多租户权限系统；`scope` 是内容作用域，不是账号权限
-- 默认检索是 BM25；混合检索未设为默认。实测召回无提升、p95 增加 154%，复议门槛写在评测报告里
-- `agent` 专属作用域尚未实现，当前只有 `global` / `workspace`
-- 规模验证到 275 个实体 / 81 张活跃卡；上千张卡未测
-- 宿主接入依赖 MCP 配置与重启；只存数据库/只能 UI 配置的宿主需要手动接入
-- 三域迁移保证实体搬移、来源和回滚记录，不等于逐卡正文复核
+- **事件身份与隐私**：完整隐私删除与跨作用域保护仍在持续硬化。
+- **本地向量**：可选增强；启用前须用固定题集与词法基线同集对比，不宣称绝对质量。
+- **召回率 vs 答对率**：两个不同指标，不能混用。
+- **单人本地系统**：不等于多租户权限系统；`scope` 是内容作用域，不是账号权限。
+- **注入范围**：宿主适配层只对选中本插件的任务、且只在应用内正常发起的新轮次注入；其它入口靠 MCP 工具按需读。
+- **知识域**：默认不参与检索，需显式指定。
+- **权威树重铸**：三域写入后需手动 `authority.js build`，自动重铸尚未接线。
 
-## 文档
+## 📚 继续阅读
 
-| 目标 | 文档 |
-|---|---|
-| 首条记忆闭环 | [docs/FIRST-MEMORY.md](docs/FIRST-MEMORY.md) |
-| 数据模型与不变量 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
-| 产品设计与完成标准 | [docs/PRODUCT-DESIGN.md](docs/PRODUCT-DESIGN.md) |
-| 宿主接入契约 | [docs/AGENT-CONFIG.md](docs/AGENT-CONFIG.md) |
-| 命令参考 | [docs/CLI.md](docs/CLI.md) |
-| 术语表 | [docs/TERMINOLOGY.md](docs/TERMINOLOGY.md) |
-| 目录与联动 | [DIRECTORY-MAP.md](DIRECTORY-MAP.md) |
-| 安全与隐私 | [SECURITY.md](SECURITY.md) |
-| 参与贡献 | [CONTRIBUTING.md](CONTRIBUTING.md) |
+[数据模型与不变量](docs/ARCHITECTURE.md) · [目录与联动关系](DIRECTORY-MAP.md) · [宿主接入契约](docs/AGENT-CONFIG.md) · [通用插件包](docs/PLUGIN-PACKAGE.md) · [版本规则](docs/RELEASES.md) · [公开术语表](docs/TERMINOLOGY.md) · [评测口径](eval/METRICS.md) · [安全与隐私](SECURITY.md) · [参与贡献](CONTRIBUTING.md)
 
-## License
+---
 
-引擎代码采用 MIT。个人实例数据、私有仓库和未公开的实例内容不随代码仓分发。
+<div align="center">
+  <sub>引擎代码采用 MIT。个人实例数据不随代码仓公开分发。</sub>
+</div>

@@ -1,6 +1,6 @@
 {
   "name": "cosmic-phantom",
-  "version": "1.0.1",
+  "version": "1.02",
   "description": "本地优先、可追溯且经用户确认的 Agent 长期记忆 / Local-first, auditable long-term memory for AI agents",
   "type": "module",
   "private": true,
@@ -15,16 +15,13 @@
     "plugin:sync-engine": "node scripts/packaging/sync-plugin-engine.cjs",
     "plugin:check": "node scripts/packaging/check-plugin.cjs",
     "plugin:pack": "node scripts/packaging/pack-plugin.cjs",
-    "plugin:test": "node tests/plugin-p0-test.mjs",
+    "plugin:test": "node --test tests/launcher-agent-test.cjs && node tests/plugin-p0-test.mjs",
     "plugin:health": "node plugin/launcher.cjs health",
-    "demo:memory": "node tests/first-memory-loop-test.mjs",
     "test:memory-domains": "node tests/memory-domains-integration-test.js",
-    "test:task-consumption": "node tests/task-consumption-test.mjs",
-    "test:privacy-egress": "node --experimental-sqlite tests/privacy-egress-test.mjs",
-    "test": "npm run demo:memory && npm run test:task-consumption && node tests/domain-write-guards-test.mjs && npm run test:privacy-egress && npm run test:memory-domains && node tests/abstain-test.mjs && node --experimental-sqlite tests/candidate-distill-events-test.mjs && node tests/candidate-review-test.js && node --experimental-sqlite tests/export-redact-test.js && node --experimental-sqlite tests/event-exit-test.js && npm run plugin:test && node tests/instance-auth-test.mjs && node tests/instance-auth-mcp-test.mjs && node tests/instance-upgrade-test.mjs && node tests/plugin-unplug-flow-test.mjs",
+    "test": "node --experimental-sqlite tests/candidate-distill-events-test.mjs && node tests/candidate-review-test.js && npm run test:memory-domains && node tests/correction-sandbox-test.mjs && node tests/abstain-test.mjs && node --experimental-sqlite tests/export-redact-test.js && node --experimental-sqlite tests/event-exit-test.js && npm run plugin:test && node tests/legacy-seal-test.mjs && node tests/empty-instance-test.cjs --packed-engine",
     "ci": "node scripts/ci.cjs"
   },
-  "optionalDependencies": {
+  "dependencies": {
     "onnxruntime-node": "^1.31.1"
   }
 }

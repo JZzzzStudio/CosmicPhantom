@@ -31,7 +31,9 @@ fs.writeFileSync(path.join(ROOT, "current-state.json"), JSON.stringify({
   workingFiles: [],
   verification: [],
 }, null, 2) + "\n", "utf8");
-for (const file of ["lib/failopen.js", "lib/source-visibility.js", "lib/text-budget.js", "lib/state-contract.js", "lib/state-render.js", "lib/context-contract.cjs"]) fs.copyFileSync(path.join(REAL, file), path.join(ROOT, file));
+fs.copyFileSync(path.join(REAL, "lib", "failopen.js"), path.join(ROOT, "lib", "failopen.js"));
+fs.copyFileSync(path.join(REAL, "lib", "state-render.js"), path.join(ROOT, "lib", "state-render.js"));
+for (const file of ["source-visibility.js", "text-budget.js", "state-contract.js", "state-render.js", "context-contract.cjs", "always-inject.js"]) fs.copyFileSync(path.join(REAL, "lib", file), path.join(ROOT, "lib", file));
 
 const legacyMemory = path.join(ROOT, "memories", "legacy.md");
 const legacyCandidate = path.join(ROOT, "candidates", "legacy.json");
@@ -52,17 +54,13 @@ function check(name, condition, detail = "") {
   else console.log(`[PASS] ${name}`);
 }
 function code(result) { return result.out?.code || result.out?.error?.code || ""; }
-function previewHash(args) {
-  const { status, out } = run(args);
-  if (status !== 0 || !out?.ok || !out.preview_hash) throw new Error("preview failed: " + JSON.stringify(out));
-  return out.preview_hash;
-}
 
 const status = run(["domains", "status"]);
 check("read-only status accepts --root and does not initialize domain directories", status.status === 0 && status.out?.ok === true && status.out?.counts?.entities === 0 && !fs.existsSync(path.join(ROOT, "domains")) && !fs.existsSync(path.join(ROOT, "data")), JSON.stringify(status.out));
 
 const markerOld = "D3_DOMAIN_OLD_MARKER";
 const markerNew = "D3_DOMAIN_NEW_MARKER";
+const defaultMarker = "D3_DEFAULT_PROJECT_WORKSPACE_MARKER";
 const unauthCreate = run(["domains", "candidate", "create", "--content", markerOld, "--source-ref", "manual:d3:unauth"]);
 check("new candidate creation requires explicit authorization", code(unauthCreate) === "USER_AUTHORIZATION_REQUIRED", JSON.stringify(unauthCreate.out));
 
@@ -88,8 +86,9 @@ const deferred = run(["domains", "candidate", "defer", "--id", candidateId, "--u
 check("authorized defer changes review status only", deferred.out?.ok === true && deferred.out?.candidate?.review_status === "deferred" && deferred.out?.candidate?.state === "candidate", JSON.stringify(deferred.out));
 const resumed = run(["domains", "candidate", "resume", "--id", candidateId, "--user-confirmed", "--actor", "user"]);
 check("authorized resume returns candidate to pending", resumed.out?.ok === true && resumed.out?.candidate?.review_status === "pending", JSON.stringify(resumed.out));
-const confirmHash = previewHash(["domains", "candidate", "preview", "--id", candidateId]);
-const confirmed = run(["domains", "candidate", "confirm", "--id", candidateId, "--preview-hash", confirmHash, "--user-confirmed", "--actor", "user"]);
+const preview = run(["domains", "candidate", "preview", "--id", candidateId]);
+const previewHash = preview.out?.preview_hash;
+const confirmed = run(["domains", "candidate", "confirm", "--id", candidateId, "--preview-hash", previewHash, "--user-confirmed", "--actor", "user"]);
 const memoryId = confirmed.out?.memory?.memory_id;
 check("authorized confirmation creates one active domain entity", confirmed.out?.ok === true && confirmed.out?.memory?.state === "active" && Boolean(memoryId), JSON.stringify(confirmed.out));
 const confirmedAuditPath = path.join(ROOT, "data", "memory-audit", "candidates", `${candidateId}.json`);
@@ -106,21 +105,24 @@ check("new search refuses implicit cross-domain mode", code(missingMode) === "DO
 const crossSearch = run(["domains", "search", "--query", markerNew, "--cross-domain"]);
 check("explicit cross-domain search is labeled", crossSearch.out?.cross_domain === true && crossSearch.out?.results?.[0]?.primary_domain === "project" && crossSearch.out.results[0].scope === "workspace", JSON.stringify(crossSearch.out));
 
-const unauthCorrectArgs = ["domains", "correct", "--id", memoryId, "--content", "D3_CORRECTED_UNAUTHORIZED"];
-const unauthCorrectHash = previewHash([...unauthCorrectArgs, "--preview"]);
-const unauthCorrect = run([...unauthCorrectArgs, "--preview-hash", unauthCorrectHash]);
+const unauthCorrect = run(["domains", "correct", "--id", memoryId, "--content", "D3_CORRECTED_UNAUTHORIZED"]);
 check("correction requires explicit authorization", code(unauthCorrect) === "USER_AUTHORIZATION_REQUIRED", JSON.stringify(unauthCorrect.out));
-const correctArgs = ["domains", "correct", "--id", memoryId, "--content", "D3_CORRECTED_AUTHORIZED"];
-const correctionHash = previewHash([...correctArgs, "--preview"]);
-const corrected = run([...correctArgs, "--preview-hash", correctionHash, "--user-confirmed", "--actor", "user"]);
+const correctionPreview = run(["domains", "correct", "--id", memoryId, "--content", "D3_CORRECTED_AUTHORIZED", "--preview"]);
+const corrected = run(["domains", "correct", "--id", memoryId, "--content", "D3_CORRECTED_AUTHORIZED", "--preview-hash", correctionPreview.out?.preview_hash, "--user-confirmed", "--actor", "user"]);
 check("authorized correction verifies old stop and new retrieval", corrected.out?.ok === true && corrected.out?.verification?.old_version_stopped === true && corrected.out?.verification?.new_version_retrievable === true, JSON.stringify(corrected.out));
 
-const oldSearch = run(["search", "D3_CORRECTED_AUTHORIZED"]);
-check("default search sees resident domain card with lane label", oldSearch.stdout.includes("D3_CORRECTED_AUTHORIZED") && (oldSearch.out?.results || []).some(item => item.lane === "domain" && item.domain === "project"), oldSearch.stdout);
-const oldInject = run(["--hint", "D3_CORRECTED_AUTHORIZED"], "inject.js");
-check("default inject sees resident domain card", oldInject.stdout.includes("D3_CORRECTED_AUTHORIZED"), oldInject.stdout || oldInject.stderr);
-const nonResident = run(["search", "D3_CORRECTED_AUTHORIZED", "--domain", "knowledge"]);
-check("explicit non-resident domain stays isolated", !nonResident.stdout.includes("D3_CORRECTED_AUTHORIZED"), nonResident.stdout);
+const defaultCandidate = run(["domains", "candidate", "create", "--content", defaultMarker, "--scope", "workspace", "--source-ref", "manual:d3:default", "--user-confirmed", "--actor", "user"]);
+const defaultId = defaultCandidate.out?.candidate?.candidate_id;
+const defaultClassified = run(["domains", "candidate", "classify", "--id", defaultId, "--domain", "project", "--user-confirmed", "--actor", "user"]);
+const defaultPreview = run(["domains", "candidate", "preview", "--id", defaultId]);
+const defaultConfirmed = run(["domains", "candidate", "confirm", "--id", defaultId, "--preview-hash", defaultPreview.out?.preview_hash, "--user-confirmed", "--actor", "user"]);
+check("authorized project/workspace decision enters resident domain", defaultConfirmed.out?.ok === true && defaultClassified.out?.candidate?.primary_domain === "project", JSON.stringify(defaultConfirmed.out));
+const oldSearch = run(["search", defaultMarker]);
+check("default search sees resident domain card with lane label", oldSearch.stdout.includes(defaultMarker) && (oldSearch.out?.results || []).some(item => item.lane === "domain" && item.domain === "project"), oldSearch.stdout);
+const oldInject = run(["--hint", defaultMarker], "inject.js");
+check("default inject sees resident domain card", oldInject.stdout.includes(defaultMarker), oldInject.stdout || oldInject.stderr);
+const nonResident = run(["search", defaultMarker, "--domain", "knowledge"]);
+check("explicit non-resident domain stays isolated", !nonResident.stdout.includes(defaultMarker), nonResident.stdout);
 
 const second = run(["domains", "candidate", "create", "--content", "D3_REJECTED_BODY", "--source-ref", "manual:d3:reject", "--user-confirmed", "--actor", "user"]);
 const rejectedId = second.out?.candidate?.candidate_id;

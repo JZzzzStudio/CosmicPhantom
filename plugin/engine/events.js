@@ -35,6 +35,9 @@ import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
+let instanceAuth = null;
+try { instanceAuth = await import("./lib/instance-auth.js"); } catch {}
+
 function resolveRoot(argv = process.argv) {
   const index = argv.indexOf("--root");
   const explicit = index >= 0 ? argv[index + 1] : undefined;
@@ -47,7 +50,9 @@ const DAILY_DIR = join(ROOT, "daily");
 const PROJECTION_LOCK = join(ROOT, ".cp-projection.lock");
 const LOG = join(ROOT, "hook-errors.log");
 const END_WORDS = /(今天就到这|今天到这|收工|再见|不聊了|先这样|结束|休息|晚安|明天见|暂停|拜拜|\bbye\b|\bend\b|\bstop\b)/i; // K21：\b 边界
-const SENSITIVE = /(api[_-]?key|secret|passw(or)?d|token|cookie|authorization|bearer\s+\S)/i;
+// 2026-12-07：旧正则把 "token" 这个词本身当敏感，导致正常讨论（上下文 token）被整条脱敏。
+//   只认"赋值了值"或已知密钥形态；单词出现不算泄露。
+const SENSITIVE = /(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|(api[_-]?key|access[_-]?token|secret|passw(or)?d|authorization)\s*[:=]\s*\S{6,}|bearer\s+[A-Za-z0-9._-]{20,})/i;
 const SENSITIVE_METADATA = /(?:api[_-]?key|secret|password|passwd|token|cookie|authorization)["']?\s*[:=]\s*["']?[^\s"',;}]{4,}|\bbearer\s+\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----/i;
 // 2026-08-17 收紧：删"不要"（否定指令/质疑高频误标，如"不要再让我指出来"被标决策）；
 //   触发词只留确定性决策语义；提问/质疑类由 decision-cards 侧二次过滤
@@ -292,11 +297,19 @@ function channelName(instance, session, sourceKind) {
 
 // 仅过滤投影层的宿主注入文本；events 表始终保留原始 content。
 function filterProjectedUserText(value) {
-  const text = String(value || "");
+  let text = String(value || "");
   if (/^Base directory for this skill:/.test(text.trim())) return null;
-  if (!text.includes("<system-reminder")) return text;
-  const match = text.match(/<user_query>([\s\S]*?)<\/user_query>/);
-  return match ? match[1] : null;
+  if (text.includes("<system-reminder")) {
+    const match = text.match(/<user_query>([\s\S]*?)<\/user_query>/);
+    if (!match) return null;
+    text = match[1];
+  }
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  // 2026-12-07：daily 不是逐字流水。"A" / "继续" / "OK" 这类 ACK 没有信息量，
+  //   只保留有实质内容的用户话；决策词短的仍保留。
+  if (trimmed.length < 8 && !DECISION.test(trimmed)) return null;
+  return text;
 }
 
 // P1-5(2026-08-29):legacy JSONL midCheck 的 mid 口径=内容 hash。规格与 legacy adapter hashMid
@@ -405,17 +418,9 @@ function projectInternal() {
       const file = join(DAILY_DIR, `${date}.md`);
       let text = existsSync(file) ? readFileSync(file, "utf8") : "";
       if (!text) {
+        // 2026-12-07：去掉“漏写标记”。补录旧会话时它会把 11-28 当成“最近日志”，
+        //   在 12-04/12-07 里留下一条假警告。缺日志由 verify 的 daily 检查负责，不写进正文。
         text = `# ${date} 工作日志\n\n`;
-        if (date === today()) {
-          try {
-            const dates = readdirSync(DAILY_DIR).filter(f => /^\d{4}-\d{2}-\d{2}\.md$/.test(f) && f.slice(0, 10) !== date).sort();
-            if (dates.length) {
-              const lastDate = dates[dates.length - 1].slice(0, 10);
-              const yesterday = localDate(new Date(Date.now() - 86400000));
-              if (lastDate < yesterday) text += `⚠️ 漏写标记：最近日志 ${lastDate} 早于昨日 ${yesterday}，存在未落盘会话，启动时应提示用户补记\n\n`;
-            }
-          } catch (e) { logErr(`漏写标记检查失败: ${e.message}`); }
-        }
         try { appendFileSync(file, text); }
         catch (e) { throw new Error(`daily 创建失败: ${e.message}`); }
       }
@@ -446,12 +451,23 @@ function projectInternal() {
       const header = publicEvent
         ? `## 会话 ${sessionTitle(sid)}（${publicEvent.ts}）· 通道：${channelName(publicEvent.instance, sid, publicEvent.source_kind)}`
         : `## 会话（${date}）`;
-      let block = `${header}\n<!-- cp-evt: ${marks.join(" ")} -->\n`;
+      // 2026-12-07：原来把每个事件的 32 位哈希都写进 daily，一场会话 20KB 注释。
+      //   daily 只留首尾两个标记；逐事件去重由 projection 表负责（表丢失时删 daily 重建）。
+      const markLine = marks.length
+        ? `<!-- cp-evt: ${marks.length} events · ${marks[0]} … ${marks[marks.length - 1]} -->\n`
+        : "";
+      let block = `${header}\n${markLine}`;
       let rendered = 0;
+      const toolCounts = new Map();
       for (const e of fresh) {
         if (isSensitiveEvent(e)) {
-          block += `- ${SENSITIVE_EVENT}\n`;
-          rendered += 1;
+          if (e.role === "user" || e.role === "assistant") {
+            block += `- ${SENSITIVE_EVENT}\n`;
+            rendered += 1;
+          } else {
+            const name = e.tool_name || "tool";
+            toolCounts.set(name, (toolCounts.get(name) || 0) + 1);
+          }
         } else if (e.role === "user") {
           const text = filterProjectedUserText(e.content);
           if (text === null) { skipped += 1; continue; }
@@ -459,10 +475,17 @@ function projectInternal() {
           //   那**不是用户说的话**，却被落盘管道当成用户原话记入（同族先例见上方 <system-reminder 分支）。
           //   实证：events.db:5336 与 5360 均为该前缀、role=user —— 每调一次技能漏一条。
           //   仅过滤"投影层"（daily 行与由此派生的决策卡）；原始事件保留，改动不触及真源写入。
-          block += (DECISION.test(text) ? "- **⭐👤 用户（决策）**：" : "- 👤 用户：") + text + "\n";
+          // 2026-12-07：用户提示可能几千字；daily 是可读投影，不是全文仓库。
+          //   压成一行、240 字上限并指向 events.db；原话仍在真源。
+          const flat = text.replace(/\s+/g, " ").trim();
+          const shown = flat.length > 240 ? `${flat.slice(0, 240)}…（全文见 events.db）` : flat;
+          block += (DECISION.test(text) ? "- **⭐👤 用户（决策）**：" : "- 👤 用户：") + shown + "\n";
           rendered += 1;
-        } else if (e.role === "tool" && WRITE_TOOLS.test(e.tool_name || "")) {
-          block += `- [工具] ${e.tool_name} (ok)\n`;
+        } else if (e.role === "tool") {
+          // 2026-12-07：原来每次 bash 调用都写一行「[工具] bash (ok)」，一场会话 398 行噪声。
+          //   daily 只保留一行汇总；具体调用回 events.db 查。
+          const name = e.tool_name || "tool";
+          toolCounts.set(name, (toolCounts.get(name) || 0) + 1);
         } else if (e.role === "assistant" && e.content) {
           const c = String(e.content);
           if (c.includes("[摘要]")) { block += `- [摘要] ${c}\n`; rendered += 1; }
@@ -475,6 +498,11 @@ function projectInternal() {
             if (hits.length) rendered += 1;
           }
         }
+      }
+      if (rendered > 0 && toolCounts.size) {
+        const total = [...toolCounts.values()].reduce((a, b) => a + b, 0);
+        const parts = [...toolCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name, count]) => `${name} ${count}`);
+        block += `- [工具] 共 ${total} 次：${parts.join(" / ")}\n`;
       }
       if (rendered === 0) {
         skipped += fresh.length;
@@ -1016,7 +1044,10 @@ function purgeInternal(before, sensitiveOnly, opts = {}) {
       const targetManifest = JSON.stringify(targetSummary);
       db.prepare("INSERT OR IGNORE INTO events(instance, mid, session, role, content, tool_name, tool_calls, ts, sensitive, src_host, source_root, source_machine, source_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .run("purge-audit", auditMid, "audit", "event", `[purge-audit] before=${before || "-"} sensitiveOnly=${!!sensitiveOnly} count=${targets.length} targetsSha256=${targetDigest} targets=${targetManifest} reason=${reason}`, "purge", null, new Date().toISOString(), 0, null, "audit", localSourceRoot(), auditMid);
-      const tombstone = db.prepare("INSERT OR IGNORE INTO event_tombstones(instance, mid, action, content_sha256, reason, audit_mid, created_at) VALUES(?,?,?,?,?,?,?)");
+      // 旧库（2026-11 之前建的）墓碑表只有 content_hash，没有 content_sha256；按实际列名写入，purge 才不会报 no such column。
+      const tombstoneColumns = db.prepare("PRAGMA table_info(event_tombstones)").all().map((row) => row.name);
+      const hashColumn = tombstoneColumns.includes("content_sha256") ? "content_sha256" : "content_hash";
+      const tombstone = db.prepare(`INSERT OR IGNORE INTO event_tombstones(instance, mid, action, ${hashColumn}, reason, audit_mid, created_at) VALUES(?,?,?,?,?,?,?)`);
       const createdAt = new Date().toISOString();
       for (const target of targets) {
         tombstone.run(String(target.instance), String(target.mid), "purge", createHash("sha256").update(String(target.content || "")).digest("hex").slice(0, 16), reason, auditMid, createdAt);
@@ -1338,6 +1369,21 @@ const get = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : un
 const cmd = args[0];
 const dbPath = get("--db");
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
+const READ_COMMANDS = new Set(["status", "source-identity", "independence", "tiers", "expand", "find"]);
+const authWrite = !READ_COMMANDS.has(cmd) || (cmd === "source-identity" && args.includes("--repair"));
+if (authWrite) {
+  if (!instanceAuth && existsSync(join(ROOT, ".cp", "private.json"))) {
+    out({ ok: false, blocked: "INSTANCE_AUTH", code: "AUTH_MODULE_MISSING", error: "私有实例缺少授权模块 lib/instance-auth.js，拒绝事件写入或导出" });
+    process.exit(2);
+  }
+  if (instanceAuth) {
+    const gate = instanceAuth.requireWriteGrant(ROOT, { agent: instanceAuth.resolveAgent(undefined, args) });
+    if (!gate.ok) {
+      out({ ok: false, blocked: "INSTANCE_AUTH", code: gate.code, error: gate.error, hint: gate.hint || "设置 CP_AGENT，并为当前 Agent 重新运行 memory-cli.js auth login --agent <id>" });
+      process.exit(2);
+    }
+  }
+}
 process.on("uncaughtException", (error) => {
   out({ error: error.message, code: error.code || "EVENTS_FAILED" });
   process.exitCode = 1;

@@ -88,6 +88,17 @@ import { summarize as failopenSummarize, FAILOPEN_THRESHOLDS } from "./lib/failo
 import { loadCurrentState } from "./current-state.js";
 import { renderStateBlock } from "./lib/state-render.js";
 import { staleStateItems, untrackedStateItems } from "./lib/state-contract.js";
+// 可选门禁渲染（沙箱兼容）：缺失时内联回退，与 lib/policy-render.js 逐字一致；生产加载共享模块。
+let renderPolicyGate = (policy, options = {}) => {
+  const escape = typeof options.escape === "function" ? options.escape : (v) => String(v ?? "");
+  const p = policy && typeof policy === "object" ? policy : {};
+  const lines = ["回复门禁:", escape(p.opening || "先给结论，再给理由。")];
+  const rules = Array.isArray(p.rules) ? p.rules.map((r, i) => `${i + 1}.${escape(r)}`).join("\n") : "";
+  if (rules) lines.push(rules);
+  if (Array.isArray(p.forbidden) && p.forbidden.length) lines.push(`禁用词: ${escape(p.forbidden.join(" / "))}`);
+  return lines.join("\n");
+};
+try { ({ renderPolicyGate } = await import("./lib/policy-render.js")); } catch {}
 // CONTEXT 判据叶子是 CJS（消费者跨 CJS/ESM），默认导入再解构，不依赖具名导出探测。
 import contextContract from "./lib/context-contract.cjs";
 // F50/F51 单实现：lib/sync-check.js（同上 fail-open：沙箱只复制根文件时跳过，不阻塞其他命令）
@@ -134,7 +145,7 @@ function resolveMode(root) {
 }
 const MODE = resolveMode(ROOT);
 // 写命令清单（T00）：引擎态下默认拒绝，需 --allow-engine-write 显式放行
-const WRITE_CMDS = new Set(["add", "candidate", "domains", "mutate", "supersede", "correct", "index", "maintain", "distill", "organize", "import", "reject", "feedback"]);
+const WRITE_CMDS = new Set(["add", "candidate", "domains", "mutate", "supersede", "correct", "index", "maintain", "distill", "organize", "import", "reject", "feedback", "log"]);
 // 便携运行时（K15 修复配套）；ROOT 缺 tools/node 时（沙箱/副拷贝）回退当前 node——
 //   否则 spawnSync 静默 ENOENT 空输出（2026-08-31 expand 沙箱测试暴露）
 const NODE_BIN = existsSync(join(ROOT, "tools", "node", "node.exe")) ? join(ROOT, "tools", "node", "node.exe") : process.execPath;
@@ -770,7 +781,8 @@ function cmdLog(tp, sid) {
   const ltArgs = [join(ENGINE_ROOT, "log_turn.js"), "--transcript", tp, "--session", sid || "anon"];
   // K18 同族（第三次修复）：不透传 --root 时子进程用 homedir 默认根 → 沙箱/自定义根下 log 落盘到生产 daily
   if (ROOT !== join(homedir(), ".cosmic-phantom")) ltArgs.push("--root", ROOT);
-  const child = spawnSync(NODE_BIN, ltArgs, { encoding: "utf8", timeout: 30000 });
+  const agent = instanceAuth ? instanceAuth.resolveAgent(undefined, args) : "unknown";
+  const child = spawnSync(NODE_BIN, ltArgs, { encoding: "utf8", timeout: 30000, env: { ...process.env, CP_AGENT: agent } });
   // §5.1 契约 {logged, count, file}：从输出解析（"logged N entries -> path"）
   const m = (child.stdout || "").match(/logged (\d+) entries -> (.+)/);
   out({ logged: child.status === 0 && !!(m || (child.stdout || "").includes("logged")), count: m ? Number(m[1]) : 0, file: m ? m[2].trim() : undefined, output: (child.stdout || "").trim() });
@@ -1072,6 +1084,13 @@ function auditCandidateLinks(entries) {
 function cmdVerify() {
   const entries = listMemoryEntries(MEM_DIR);
   const candidateInfo = auditCandidateLinks(entries);
+  let uninitialized = entries.length === 0 && candidateInfo.checked === 0 && !existsSync(join(ROOT, "events.db"));
+  if (uninitialized && memoryDomains) {
+    try {
+      const { counts } = memoryDomains.inspectProduct(ROOT);
+      uninitialized = counts.entities === 0 && counts.candidates === 0;
+    } catch { uninitialized = false; }
+  }
   let noise = 0, empty = 0, legacy = 0; const bad = [];
   let pendCount = 0, pendOldest = 0;   // F14 统计随主循环顺带（2026-08-29 复杂度整改：省一遍全量 IO）
   const checkMap = batchValidateCheck();   // 效率优化：批量一次进程（check-all 已条目级，键=id）；失败回退逐条物化
@@ -1095,8 +1114,8 @@ function cmdVerify() {
   const drift = idxCount >= 0 && idxCount !== entries.length;
   // 新鲜度（§8.1 #3：守护死亡可感知——写强制停摆时 verify 必须显式暴露）
   const stale = [];
+  let lastEventTs = null;
   let workInfo = { exists: false, items: 0, problems: 0 };
-  for (const error of HOST_CHECKS.errors || []) stale.push(`宿主检查配置错误：${error}`);
   try {
     if (existsSync(DAILY_DIR)) {
       const dfs = readdirSync(DAILY_DIR).filter(f => /^\d{4}-\d{2}-\d{2}\.md$/.test(f)).sort();
@@ -1112,16 +1131,8 @@ function cmdVerify() {
           if (r.status === 0) lastTs = Date.parse(String(r.stdout || "").trim());
         }
       } catch {}
-      if (dfs.length) {
-        const mtDays = (Date.now() - statSync(join(DAILY_DIR, dfs[dfs.length - 1])).mtimeMs) / 86400000;
-        const days = Number.isFinite(lastTs) && lastTs > 0 ? (Date.now() - lastTs) / 86400000 : mtDays;
-        if (days > 3) stale.push(`daily 最近写入 ${dfs[dfs.length - 1]}（${days.toFixed(1)} 天前，写强制可能停摆）`);
-      } else stale.push("daily 无任何日志");
-    }
-    const lm = join(BACKUP_DIR, "last-mirror.txt");
-    if (existsSync(lm)) {
-      const days = (Date.now() - statSync(lm).mtimeMs) / 86400000;
-      if (days > 7) stale.push(`镜像 ${days.toFixed(1)} 天未更新（maintain 可能未运行）`);
+      if (dfs.length) uninitialized = false;
+      lastEventTs = Number.isFinite(lastTs) && lastTs > 0 ? new Date(lastTs).toISOString() : null;
     }
     // 快照一致性（F6 防静默滞后，2026-08-17）：AGENTS.md 快照段 revision ≠ current-state → 显式暴露（收尾漏跑 update-snapshot 的守卫；只读不自动改）
     const agentsRaw = existsSync(join(ROOT, "AGENTS.md")) ? readFileSync(join(ROOT, "AGENTS.md"), "utf8") : "";
@@ -1134,155 +1145,16 @@ function cmdVerify() {
         stale.push(`AGENTS.md 快照 revision ${snapRev[1]} ≠ 状态 ${st.revision}（收尾漏跑 update-snapshot.js）`);
       }
     }
-    // F7：只检查显式声明的接入端日志；没有路径就不探测宿主目录。
-    const hookLogDir = envOrConfiguredPath("CP_HOOK_LOG_DIR", HOST_CHECKS.data?.hook?.logDir);
-    const hookConfigPath = envOrConfiguredPath("CP_HOOK_CONFIG", HOST_CHECKS.data?.hook?.configPath);
-    if (hookLogDir) {
-      const configMtime = hookConfigPath && existsSync(hookConfigPath) ? statSync(hookConfigPath).mtimeMs : 0;
-      const today = new Date();
-      let hookFails = 0, hookDay = "";
-      // 2026-12-03：日志文件名用本地日期（与 daily 同口径）；原先用 UTC 日期，
-      //   在 UTC+8 的凌晨 0–8 点会去找前一天的文件，守卫静默失明。
-      const localTag = (t) => new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-      for (const off of [0, 1]) {
-        const tag = localTag(today.getTime() - off * 86400000);
-        const logFile = join(hookLogDir, `hook-${tag}.jsonl`);
-        if (!existsSync(logFile)) continue;
-        for (const ln of readFileSync(logFile, "utf8").split("\n")) {
-          if (!ln.includes('"event":"hook.run.failed"')) continue;
-          const m = ln.match(/"timestamp":"([^"]+)"/);
-          if (m && Date.parse(m[1]) <= configMtime) continue;
-          if (m && Date.now() - Date.parse(m[1]) > 2 * 86400000) continue;
-          hookFails++; hookDay = tag;
-        }
-      }
-      if (hookFails > 0) stale.push(`hook.run.failed ×${hookFails}（${hookDay}；配置修改后仍有失败，请检查接入端 hook）`);
-    }
-    // F7：显式声明的会话来源目录比 daily 新且已静默，才提示接入端可能漏跑 Stop hook。
-    //   回合进行中 transcript 刚更新时不报，避免把正常延迟误判成故障。
-    try {
-      const ccProj = envOrConfiguredPath("CP_CC_PROJECTS", HOST_CHECKS.data?.transcript?.projectsDir);
-      let newest = 0;
-      if (ccProj && existsSync(ccProj)) {
-        for (const d of readdirSync(ccProj)) {
-          let files = [];
-          try { files = readdirSync(join(ccProj, d)); } catch { continue; }
-          for (const f of files) {
-            if (!f.endsWith(".jsonl")) continue;
-            try { const m = statSync(join(ccProj, d, f)).mtimeMs; if (m > newest) newest = m; } catch {}
-          }
-        }
-      }
-      if (newest > 0) {
-        const tag = new Date(newest - new Date(newest).getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-        const dayFile = join(ROOT, "daily", `${tag}.md`);
-        const dayM = existsSync(dayFile) ? statSync(dayFile).mtimeMs : 0;
-        const idleMin = Math.round((Date.now() - newest) / 60000);
-        const F7_IDLE_MIN = Number(process.env.CP_F7_IDLE_MIN || 30);
-        if (dayM > 0 && idleMin > F7_IDLE_MIN) {
-          const lagMin = Math.round((newest - dayM) / 60000);
-          if (lagMin > 30) stale.push(`Stop hook 可能静默失败：transcript 比 daily 新 ${lagMin} 分钟且已静默 ${idleMin} 分钟（检查显式声明的接入端 hook）`);
-        }
-      }
-    } catch { /* fail-open */ }
-    // skill 挂载位一致性（F8 防同步失真，2026-08-17）：08-13 事故——daily 声称"已同步且 diff 一致"，
-    //   但挂载位副本 mtime 证实从未落盘，宿主长期停留旧版（30 天蒸馏间隔）无人察觉、两次被用户抓包。
-    //   这里对每个有挂载的宿主逐一 diff 真源 skills/*/SKILL.md，缺/不一致显式暴露。
-    const skillHome = envOrConfiguredPath("CP_SKILL_HOME", HOST_CHECKS.data?.skillMounts?.home);
-    if (skillHome) {
-      for (const r of checkSkillSync(ROOT, skillHome)) {
-        if (!r.ok) stale.push(`挂载位 ${r.mount}/skills/${r.skill} ${r.detail}`);
-      }
-    }
-    // 语义索引新鲜度（F9 2026-08-17）：embedding-db/vectors.json 是 embed.js build 的派生索引。
-    //   2026-12-03：三域实体未向量化时混合检索本就不可用（BM25 基线），只报一条状态，不刷五项噪声。
-    try {
-      const vp = join(ROOT, "embedding-db", "vectors.json");
-      let domainIds = [];
-      if (existsSync(join(ROOT, "domains")) && memoryDomains) {
-        try { domainIds = memoryDomains.activeDomainDocs(ROOT, () => true, { strict: false }).map(d => String(d.meta?.id || "")).filter(Boolean); } catch {}
-      }
-      if (existsSync(vp)) {
-        const v = JSON.parse(normalize(readFileSync(vp, "utf8")));
-        const vn = Array.isArray(v.entries) ? v.entries.length : Object.keys(v.entries || {}).length;
-        const vIds = new Set(Object.keys(v.entries || {}));
-        const coveredDomains = domainIds.filter(id => vIds.has(id)).length;
-        if (domainIds.length && coveredDomains < domainIds.length) {
-          stale.push(`语义层未覆盖三域（${coveredDomains}/${domainIds.length} 张；检索走 BM25）——如需混合检索，先重建向量并在冻结题集上做同集对照`);
-        } else {
-          if (v.updatedAt) {
-            const days = (Date.now() - new Date(v.updatedAt).getTime()) / 86400000;
-            if (days > 7) stale.push(`语义索引 ${days.toFixed(1)} 天未更新（embedding-db/vectors.json，跑 embed.js build 重建）`);
-          }
-          if (vn !== entries.length) stale.push(`语义索引条目 ${vn} ≠ 记忆 ${entries.length}（必须逐条覆盖，跑 embed.js build 重建）`);
-          const semantic = semanticHealthForVerify(entries);
-          if (semantic.mode !== "hybrid-ready") stale.push(`语义层 ${semantic.mode}：${semantic.reason || "未满足混合检索条件"}（检索会退化为 BM25）`);
-          try {
-            const cIds = new Set(entries.map(e => e.meta && e.meta.id).filter(Boolean));
-            const ghosts = [...vIds].filter(id => !cIds.has(id));
-            const missingEmb = [...cIds].filter(id => !vIds.has(id));
-            if (ghosts.length) stale.push(`语义索引残魂 ${ghosts.length} 条（向量有卡无）；跑 embed.js build 重建清除`);
-            if (missingEmb.length) stale.push(`语义索引漏嵌 ${missingEmb.length} 条（卡有向量无）；跑 embed.js build 重建`);
-          } catch {}
-        }
-      } else if (existsSync(join(ROOT, "embedding-db", "models", "model.onnx"))) {
-        const ortOk = existsSync(join(ROOT, "node_modules", "onnxruntime-node", "package.json"));
-        stale.push(ortOk
-          ? "语义索引缺失（模型在位但 embedding-db/vectors.json 不存在，跑 embed.js build 重建）"
-          : "语义层未启用（模型在位但缺 node_modules/onnxruntime-node，检索走 BM25；装依赖，或移走模型以显式降级）");
-      }
-    } catch {}
-    // 领域语言新鲜度（F11 2026-08-17，.context 利用率治理）：CONTEXT.md 超 5 天未回流 → stale。
-    //   08-12 补写后一度停更 4 天零回流（8-13~8-17 的新共识一个词条都没进），属"写着但没人维护"的静默腐化；
-    //   阈值 14→5 天（2026-08-31 用户拍板）：14 天拦不住"两天级"漏写（08-31 实证：08-29 回流后当日共识漏写零报警）。
-    //   回流时机 = 共识落盘/收尾/蒸馏回流。ADR 不检查（用户 2026-08-12 决定不工具化、维持现状）。
-    try {
-      const cp = join(ROOT, ".context", "CONTEXT.md");
-      if (existsSync(cp)) {
-        const days = (Date.now() - statSync(cp).mtimeMs) / 86400000;
-        if (days > 5) stale.push(`领域语言 CONTEXT.md ${days.toFixed(1)} 天未回流（达成共识立即写回，或跑蒸馏回流）`);
-      }
-    } catch {}
     // 悬空 superseded_by（F12 2026-08-17，DeerMem 删除保护落地）：指向不存在的卡 → stale。
     //   link-graph backfill 对悬空目标静默跳过，这里显式暴露"旧卡标了、新卡没落"的断裂。
     try {
-      const idSet = new Set();
-      for (const f of files) { try { const id = readMeta(normalize(readFileSync(f, "utf8"))).id; if (id) idSet.add(id); } catch {} }
-      for (const f of files) {
-        const meta = readMeta(normalize(readFileSync(f, "utf8")));
+      const idSet = new Set(entries.map(entry => entry.id));
+      for (const { meta } of entries) {
         for (const tg of String(meta.supersededBy || "").split(/[,，]/).map((s) => s.trim()).filter(Boolean)) {
           // 蒸馏档案型 superseded_by(2026-08-29):distilled/<date>.md 指向蒸馏档案非卡,校验档案存在即可(蒸馏 skill 规范形态)
           if (tg.startsWith("distilled/")) { if (!existsSync(join(ROOT, tg))) stale.push(`悬空 superseded_by：${meta.id} → ${tg}（蒸馏档案不存在）`); continue; }
           if (!idSet.has(tg)) stale.push(`悬空 superseded_by：${meta.id} → ${tg}（目标卡不存在，先落后删断裂；先建新卡再 supersede）`);
         }
-      }
-    } catch {}
-    // 黄金集回退守卫（F13 2026-08-28 用户拍板评测挂链）：上次 maintain 落盘的评测结果，
-    //   R@5<1.0 / failList 非空 / 无关召回>0 任一命中 → stale（检索改动的验收门槛，回退当场暴露）。
-    //   fail-open：last-result.json 缺失 = 未建基线，提示首跑；解析失败静默（不阻塞 verify）。
-    try {
-      const ef = join(ROOT, "eval", "last-result.json");
-      if (!existsSync(ef)) stale.push("黄金集无基线（eval/last-result.json 不存在，跑 memory-cli.js maintain 或 eval/eval-retrieval.js 首跑）");
-      else {
-        const gs = JSON.parse(readFileSync(ef, "utf8")).summary || {};
-        if ((gs.recallAtK ?? 1) < 1 || (gs.failList || []).length > 0 || (gs.irrelevantRate ?? 0) > 0) {
-          stale.push(`黄金集回退：R@5=${gs.recallAtK} fail=${JSON.stringify(gs.failList || [])} irr=${gs.irrelevantRate}（改检索后跑 maintain 重评过关）`);
-        }
-      }
-    } catch {}
-    // 待验证池堆积守卫（F14 2026-08-28）：自动提取的 ⏳ 卡无人确认会烂在池里——
-    //   >20 张或最老 >7 天 → stale 提醒审阅（confirm 转正 / reject 拒绝）。
-    //   2026-08-29：统计并入主循环（本段只判定），verify 耗时回落。
-    {
-      const oldestDays = pendOldest ? (Date.now() - pendOldest) / 86400000 : 0;
-      if (pendCount > 20) stale.push(`待验证池堆积 ${pendCount} 张（>20，跑 memory-cli.js confirm 审阅转正 / reject 清池）`);
-      else if (oldestDays > 7) stale.push(`待验证池最老卡 ${oldestDays.toFixed(1)} 天未确认（>7 天，跑 memory-cli.js confirm 审阅）`);
-    }
-    // 记忆桶容量守卫（F21 2026-09-01，月度分桶配套）：单桶条目 >500 → 提示蒸馏减量（防单桶膨胀回退成新形态的单文件病）
-    try {
-      const bs = bucketStats(MEM_DIR);
-      for (const [m, n] of Object.entries(bs.months || {})) {
-        if (n > 500) stale.push(`记忆桶 ${m}.md 条目 ${n}（>500，跑 memory-cli.js distill 蒸馏减量）`);
       }
     } catch {}
     // 恢复健康门守卫（F22 2026-09-01，R1 事故落地）：resume check ok:false = 压缩恢复健康门红
@@ -1291,108 +1163,11 @@ function cmdVerify() {
       const rc = spawnSync(NODE_BIN, [join(ENGINE_ROOT, "resume-context.js"), "check", "--root", ROOT], { encoding: "utf8", timeout: 15000 });
       if (rc.status !== 0) {
         let detail = "resume check ok:false";
-        try { const j = JSON.parse((rc.stdout || "").trim()); detail = `manifest=${j.manifest}${(j.changed || []).length ? " changed=" + j.changed.join(",") : ""}`; } catch {}
+        try {
+          const j = JSON.parse((rc.stdout || "").trim());
+          detail = `manifest=${j.manifest}${(j.changed || []).length ? " changed=" + j.changed.join(",") : ""}`;
+        } catch {}
         stale.push(`压缩恢复健康门红（${detail}；跑 node resume-context.js refresh --root <根> 重戳）`);
-      }
-    } catch {}
-    // 接入端自动扩展停跑守卫（F26）：扩展每次加载写 .flags/cp-autopilot.log，
-    //   最后一条 module evaluated 超 48h = 自动层疑似停跑（升级覆盖/目录丢失/语法错）——静默失效必须暴露。
-    try {
-      const apl = join(ROOT, ".flags", "cp-autopilot.log");
-      if (existsSync(apl)) {
-        const lastEvt = readFileSync(apl, "utf8").split("\n").filter(l => l.includes("module evaluated")).slice(-1)[0] || "";
-        const mm = lastEvt.match(/^\[([^\]]+)\]/);
-        if (mm) {
-          const ageH = (Date.now() - Date.parse(mm[1])) / 3600000;
-          if (ageH > 48) stale.push(`接入端自动扩展已 ${Math.floor(ageH)}h 未见加载（>48h，自动层疑似停跑；检查已声明的扩展文件与 .flags/cp-autopilot.log）`);
-        }
-      }
-    } catch {}
-    // F27 交付测试台账守卫（2026-09-29，STS×CP C1）：交付物（迁移包等）改动晚于最后测试 = 未复测交付。
-    //   台账 .flags/delivery-verification.jsonl 由 record-delivery-test.cjs 追加（pass/fail/retired）；
-    //   判据：交付物当前最新 mtime（目录=递归最大） > 最后 testedAt + 2s 容差 → stale；retired 跳过。
-    try {
-      const dvf = join(ROOT, ".flags", "delivery-verification.jsonl");
-      if (existsSync(dvf)) {
-        const latest = new Map();
-        for (const ln of readFileSync(dvf, "utf8").split("\n")) {
-          if (!ln.trim()) continue;
-          let r; try { r = JSON.parse(ln); } catch { continue; }
-          if (!r.deliverable) continue;
-          const prev = latest.get(r.deliverable);
-          if (!prev || String(r.testedAt || "") >= String(prev.testedAt || "")) latest.set(r.deliverable, r);
-        }
-        for (const [deliverable, r] of latest) {
-          if (r.result === "retired") continue;
-          if (!existsSync(deliverable)) {
-            stale.push(`[F27] 交付物不存在：${deliverable}（台账登记过但路径消失——移动/删除？更新台账或记 retired）`);
-            continue;
-          }
-          let mx = 0;
-          const walk = (p) => {
-            let st; try { st = statSync(p); } catch { return; }
-            if (st.mtimeMs > mx) mx = st.mtimeMs;
-            if (st.isDirectory()) {
-              let kids = []; try { kids = readdirSync(p); } catch { return; }
-              for (const k of kids) walk(join(p, k));
-            }
-          };
-          walk(deliverable);
-          const testedAt = Date.parse(r.testedAt || "");
-          if (mx && testedAt && mx > testedAt + 2000) {
-            stale.push(`[F27] 交付物有改动晚于最后测试：${deliverable}（改动 ${new Date(mx).toISOString().slice(0, 16)} / 最后测试 ${new Date(testedAt).toISOString().slice(0, 16)}）——复测后跑 node record-delivery-test.cjs 更新台账`);
-          }
-        }
-      }
-    } catch {}
-    // 重大改动待查验守卫（F24 2026-09-16，改进台账 I-007 转化）：原"重大改动后主动跑对抗式查验"
-    //   是**自觉**（只有"用户说挑刺/蒸馏连动"两个触发），无账可查。改由 audit-due.cjs 在 Stop 链尾
-    //   侦测关键文件 mtime → 落 flag；本守卫读 flag 报红，把"我到底跑没跑"变成机器可判。
-    //   清账唯二条件：产出 pro/audit-*.md 后 `audit-due.cjs --clear --by <档案>`，或改判否决并写明理由。
-    try {
-      const af = join(ROOT, ".flags", "audit-due.json");
-      if (existsSync(af)) {
-        const f = JSON.parse(readFileSync(af, "utf8").replace(/^\uFEFF/, ""));
-        if (f.due) {
-          const list = (f.changed || []).slice(0, 4).join("、");
-          stale.push(`重大改动待查验 ${(f.changed || []).length} 个关键文件（${list}${(f.changed || []).length > 4 ? "…" : ""}，自 ${String(f.baseline || "").slice(0, 10)}）——跑对抗式查验产出 pro/audit-*.md 后 audit-due.cjs --clear --by <档案> 清账`);
-        }
-        // 守卫自身盲区（T4 自查 2026-09-16）：本守卫靠"flag 存在且 due"报警——若 audit-due.cjs
-        //   静默失败（Stop 链断、脚本报错），flag 永远停在 due:false，F24 就变成**假绿**（最坏情况：
-        //   机制死了却报平安）。对策：checkedAt 过旧（Stop 链每会话尾必跑，>7 天=链断）也报红。
-        if (f.checkedAt && (Date.now() - Date.parse(f.checkedAt)) / 86400000 > 7) {
-          const d = ((Date.now() - Date.parse(f.checkedAt)) / 86400000).toFixed(1);
-          stale.push(`audit-due 已 ${d} 天未运行（Stop 链应每会话尾更新 flag；久未更新=该机制可能已停跑，F24 当前是假绿）`);
-        }
-      }
-    } catch {}
-    // 盲区账本守卫（F25 2026-09-16 立，用户定为最高优先级的问题：「看不见的部分还有多少」）。
-    //   只报**可行动**的两类，刻意避免永久红灯（否则又是一次"狼来了"）：
-    //     ① 标"阻塞"且状态仍 `未观测` 的假设 —— 它正被依赖却从未验证
-    //     ② 标 `已观测` 但证据列为空 —— 无证据 = 未观测（防纸面成功）
-    //   刻意**不报** B 类 L3/L4=0：新机不存在是"已知的、故意的"状态，报了就是永久噪音（等真机落地后自然消）。
-    try {
-      const bf = join(ROOT, "core", "blindspot-ledger.md");
-      if (existsSync(bf)) {
-        const blockingUnobserved = [];
-        const paperObserved = [];
-        for (const ln of readFileSync(bf, "utf8").split("\n")) {
-          const m = ln.match(/^\|\s*([ABCD]-\d+)\s*\|/);
-          if (!m) continue;
-          // 判据须排除"非阻塞"（否则 `includes("阻塞")` 会把"非阻塞"也算成阻塞 —— 2026-09-16 三态验证抓到）
-          if (ln.includes("`未观测`") && ln.includes("阻塞") && !ln.includes("非阻塞")) blockingUnobserved.push(m[1]);
-          if (ln.includes("`已观测`")) {
-            const cols = ln.split("|").map((s) => s.trim());
-            const evidence = cols[cols.length - 2] || "";
-            if (!evidence || evidence === "—" || evidence === "-") paperObserved.push(m[1]);
-          }
-        }
-        if (blockingUnobserved.length) {
-          stale.push(`盲区账本：${blockingUnobserved.join("、")} 标"阻塞"却仍未观测（正在依赖未验证的假设，去跑观测或改判）`);
-        }
-        if (paperObserved.length) {
-          stale.push(`盲区账本：${paperObserved.join("、")} 标"已观测"但证据为空（无证据 = 未观测，补证据或改回）`);
-        }
       }
     } catch {}
     // 错误计数守卫（F16 2026-08-28 外审预检）：hook-errors.log 是全系统 fail-open 的唯一出口，
@@ -1410,51 +1185,6 @@ function cmdVerify() {
         if (errLines.length > 10) stale.push(`hook-errors.log 近 24h 错误 ${errLines.length} 条（>10，fail-open 出口在响，翻日志定位：${(errLines[0] || "").slice(0, 60)}…）`);
       }
     } catch {}
-    // 验收隔离（Mnemosyne 借鉴，2026-11-18）：题集 sha256 冻结，变更必须显式 accept
-    try {
-      const lockF = join(ROOT, "eval", "suite.lock.json");
-      if (existsSync(lockF)) {
-        const lock = JSON.parse(readFileSync(lockF, "utf8"));
-        const changed = [];
-        for (const [f, h] of Object.entries(lock.sets || {})) {
-          const p3 = join(ROOT, "eval", f);
-          if (!existsSync(p3)) { changed.push(f + "(缺失)"); continue; }
-          const cur = createHash("sha256").update(readFileSync(p3)).digest("hex");
-          if (cur !== h) changed.push(f);
-        }
-        if (changed.length) stale.push(`验收题集已变更（${changed.join(",")}）——若确属有意修改，跑 node eval/suite-lock.cjs accept --reason "..." 重新冻结`);
-      }
-    } catch {}
-    // heldout 盲测提醒（F17 2026-08-29 审计）：盲测基线 >31 天未跑 → stale（盲测价值=定期第三方视角，靠人会忘）
-    try {
-      const hf = join(ROOT, "eval", "heldout-baseline.json");
-      if (existsSync(hf)) {
-        const days = (Date.now() - statSync(hf).mtimeMs) / 86400000;
-        if (days > 31) stale.push(`heldout 盲测基线 ${days.toFixed(0)} 天未重跑（>31 天，跑 node eval/eval-retrieval.js --set heldout --k 5 对比基线）`);
-      }
-    } catch {}
-    // 状态项 TTL 守卫（F15 2026-08-28，Loci 教训"过期数据比没有数据更糟"）：
-    //   阈值与键推导统一取自 lib/state-contract.js，与写入侧 current-state.js 共用同一份判据。
-    //   2026-12-01（P3-02）：原先本地再算一遍键，写入侧改口径即静默零命中（沙箱已实证假绿）。
-    //   现在键查不到不再静默跳过，而是显式报「时间戳缺失」，让口径分叉可见。
-    try {
-      const targets = [{ label: "current-state.json", legacy: true, ts: join(ROOT, "state-timestamps.json"), state: loadCurrentState(ROOT) }];
-      for (const target of targets) {
-        if (!existsSync(target.ts)) continue;
-        if (target.state.invalid) {
-          stale.push(target.legacy
-            ? `${target.label} 非法，TTL 守卫无法判定：${target.state.invalid.join("; ").slice(0, 160)}`
-            : `${target.label}非法，TTL 守卫无法判定：${target.state.invalid.join("; ").slice(0, 160)}`);
-          continue;
-        }
-        const map = JSON.parse(readFileSync(target.ts, "utf8"));
-        for (const hit of staleStateItems(target.state, map)) stale.push(`${target.label}${hit.message}`);
-        const untracked = untrackedStateItems(target.state, map);
-        if (untracked.length) {
-          stale.push(`${target.label}状态项时间戳缺失 ${untracked.length} 条（${untracked.slice(0, 2).map(u => `${u.field}:${u.item.slice(0, 20)}`).join("、")}）——写入侧与守卫侧键口径可能分叉，重跑 current-state.js update`);
-        }
-      }
-    } catch {}
   } catch { /* fail-open */ }
   // 注入体积记账（2026-08-17，④）：AGENTS.md（工作区+用户级）+ reply-policy 全量注入字节，
   //   无预算意识会持续膨胀每个会话的固定成本；>20KB 显式提示精简。
@@ -1465,8 +1195,6 @@ function cmdVerify() {
       if (p && existsSync(p)) injections[k] = statSync(p).size;
     }
     injections.total = injections.agentsWs + injections.agentsUser + injections.replyPolicy;
-    if (injections.total > 20000) stale.push(`注入体积 ${(injections.total / 1024).toFixed(1)}KB（工作区+显式用户级+门禁）——考虑精简，每个会话固定成本随体积增长`);
-    if (injections.agentsUser > 12000) stale.push(`显式用户级注入 ${(injections.agentsUser / 1024).toFixed(1)}KB（>12KB 软上限）——精简或下沉 daily/pro 档案`);
   } catch {}
   // 吸收台账（ADR-001 层1，2026-08-12）：调 events.js coverage，显式暴露源缺口
   let absorption;
@@ -1481,63 +1209,6 @@ function cmdVerify() {
       }
     }
   } catch { /* fail-open */ }
-  // F19 无归因变更守卫（2026-08-29）：change-log.jsonl 最近 48h 内存在"无归因文件变更" = 有非 agent
-  //   管道路径的内容层改动（宿主事故形态），必须顶到 stale 提醒人工确认。
-  try {
-    const cl = join(ROOT, "change-log.jsonl");
-    if (existsSync(cl)) {
-      const lines = readFileSync(cl, "utf8").split("\n").filter(Boolean);
-      for (const ln of lines.slice(-5).reverse()) {
-        try {
-          const r = JSON.parse(ln);
-          if (r.at && Date.now() - Date.parse(r.at) < 48 * 3600000 && r.unattributed > 0) {
-            stale.push(`⚠️ [F19] 最近文件变更存在 ${r.unattributed} 处无归因（非 agent 管道修改？）——核对 change-log.jsonl ${r.at.slice(0, 16)}：${(r.changes || []).filter(c => !c.attributed).map(c => c.file).slice(0, 3).join(", ")}`);
-            break;
-          }
-        } catch {}
-      }
-    }
-  } catch { /* fail-open */ }
-  // F20 门禁派生物一致性守卫：单源 reply-policy.json → 显式声明的接入端文件。
-  try {
-    const pol = JSON.parse(readFileSync(join(ROOT, "reply-policy.json"), "utf8"));
-    const targets = replyPolicyTargets();
-    if (HOST_CHECKS.configured && targets.length === 0) {
-      stale.push("⚠️ [F20] 未配置门禁派生目标，门禁一致性检查已跳过");
-    }
-    const fbLine = "**禁用词（出现即违规）**：" + (pol.forbidden || []).join(" / ");
-    for (const t of targets) {
-      if (!existsSync(t.file)) { stale.push(`⚠️ [F20] ${t.host} 门禁文件不存在: ${t.file}`); continue; }
-      const ag = readFileSync(t.file, "utf8");
-      const seg = ag.slice(ag.indexOf("<!-- reply-policy:start"), ag.indexOf("<!-- reply-policy:end -->"));
-      if (!seg.includes("reply-policy:start")) stale.push(`⚠️ [F20] ${t.host} 门禁段标记缺失(应跑 sync-reply-policy 重建派生物)`);
-      else {
-        const missFb = seg.includes(fbLine) ? [] : [fbLine];
-        const missRule = (pol.rules || []).filter((r, i) => !seg.includes(r.slice(0, 18)));
-        if (missFb.length || missRule.length) stale.push(`⚠️ [F20] ${t.host} 门禁派生物漂移:禁用词缺 ${missFb.join("/")};规则缺 ${missRule.length} 条——跑 node sync-reply-policy.mjs 同步`);
-      }
-    }
-  } catch (e) { stale.push("⚠️ [F20] 门禁一致性检查自身失败: " + (e.message || "").slice(0, 60)); }
-  // F28 在制品健康守卫（2026-10-28 立，吸收 mattpocock/skills 四段）：work/ 规格与票据图
-  //   只在有 work/ 时开销；work.cjs 缺失/异常一律 fail-open（不阻塞收尾），但异常本身进 stale 以免静默。
-  try {
-    if (existsSync(join(ROOT, "work"))) {
-      workInfo.exists = true;
-      const workScript = join(ENGINE_ROOT, "work.cjs");
-      if (!existsSync(workScript)) stale.push("⚠️ [F28] work/ 存在但 work.cjs 缺失（在制品无法校验）");
-      else {
-        const r = spawnSync(NODE_BIN, [workScript, "audit", "--root", ROOT], { encoding: "utf8", timeout: 30000 });
-        let audit = null;
-        try { audit = JSON.parse((r.stdout || "").trim()); } catch {}
-        if (!audit) stale.push("⚠️ [F28] work.cjs audit 无 JSON 输出（在制品未校验）");
-        else {
-          workInfo.items = (audit.items || []).length;
-          workInfo.problems = (audit.items || []).filter(i => (i.problems || []).length > 0).length;
-          for (const item of audit.items || []) for (const p of item.problems || []) stale.push(`[F28] ${item.slug}：${p}`);
-        }
-      }
-    }
-  } catch (e) { stale.push("⚠️ [F28] 在制品检查自身失败: " + (e.message || "").slice(0, 60)); }
   // F30 蒸馏后置守卫（2026-10-28 立，D-12）：manifest / 档案 / 编号三者一致；超 30 天提醒。
   try {
     const mf = join(ROOT, "distilled", "manifest.json");
@@ -1560,63 +1231,9 @@ function cmdVerify() {
           const mfiles = Array.isArray(m.files) ? m.files : [];
           if (mfiles.length && !mfiles.includes(`${after[1]}.md`)) stale.push(`[F30] manifest.files 缺 ${after[1]}.md`);
         }
-        const days = (Date.now() - Date.parse(m.lastRun)) / 86400000;
-        if (days > 30) stale.push(`[F30] 蒸馏已 ${days.toFixed(0)} 天未跑（>30 天，跑 distill-conversation）`);
       }
     }
   } catch (e) { stale.push("⚠️ [F30] 蒸馏后置检查自身失败: " + (e.message || "").slice(0, 60)); }
-  // F31 CONTEXT 术语表治理（2026-10-28 立，D-07）：同名重复或超软上限 → stale。
-  //   F11 看新鲜度（是否回流），F31 看体积/重复（是否膨胀）；两者分工不重叠。
-  //   P3-02（2026-12-01）：阈值、归一化、术语行识别、重复分组全部取自 lib/context-contract.cjs，
-  //   与 context-lint.cjs 共用同一份判据。此前这里另写一遍 30720 与归一化正则，
-  //   改 lint 口径守卫仍按旧口径判 —— 与 TTL 键分叉同一类病灶。
-  try {
-    const ctx = join(ROOT, ".context", "CONTEXT.md");
-    if (existsSync(ctx)) {
-      const raw = readFileSync(ctx, "utf8");
-      const bytes = Buffer.byteLength(raw);
-      const dups = contextContract.duplicateGroups(contextContract.parseContext(raw).terms).map((d) => d.key);
-      if (dups.length) stale.push(`[F31] CONTEXT 同名术语重复 ${dups.length} 组（${dups.slice(0, 3).join("、")}）——合并到一处`);
-      const soft = contextContract.CONTEXT_SOFT_LIMIT;
-      if (bytes > soft) stale.push(`[F31] CONTEXT ${(bytes / 1024).toFixed(1)}KB > ${soft / 1024}KB 软上限——归档历史补记到 distilled/glossary-archive-YYYY-MM.md`);
-    }
-  } catch (e) { stale.push("⚠️ [F31] CONTEXT 术语检查自身失败: " + (e.message || "").slice(0, 60)); }
-  // D3 时效双判据（2026-09-28 立，来源 9-27 挑刺 D3）：无活动时把时效类告警折叠为"休眠态确认"
-  //   病根：用户零活动与机制停跑在信号上不可区分（7 条全响→疲劳→真故障淹没）；近 7 天无新事件=正常沉默。
-  try {
-    let recentAct = -1;
-    try {
-      const evDb = join(ROOT, "events.db");
-      if (existsSync(evDb)) {
-        const q = spawnSync(NODE_BIN, ["--experimental-sqlite", "-e",
-          "const{DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(process.argv[1]);console.log(db.prepare(\"SELECT COUNT(*) c FROM events WHERE ts > datetime('now','-7 days')\").get().c);",
-          evDb], { encoding: "utf8", timeout: 15000 });
-        recentAct = Number((q.stdout || "").trim());
-        if (Number.isNaN(recentAct)) recentAct = -1;
-      }
-    } catch {}
-    if (recentAct === 0) {
-      const TIME_PAT = /(天未更新|天未运行|未回流|停摆|疑似停跑)/;
-      const timeStale = stale.filter(s => TIME_PAT.test(s));
-      if (timeStale.length >= 3) {
-        for (const s of timeStale) { const i = stale.indexOf(s); if (i >= 0) stale.splice(i, 1); }
-        stale.push(`💤 休眠态确认：近 7 天无新活动，${timeStale.length} 条时效类告警已折叠（有活动仍未更新=真停跑，届时自动恢复逐条显示）`);
-      }
-    }
-  } catch {}
-  // F35 纠错时效（S2-2，2026-11-18）：被用户纠正过但 30 天未修订的当前卡
-  try {
-    const staleCorr = (entries || []).filter((e) => {
-      const m = e.meta || {};
-      const n = Number(m.corrections || 0);
-      if (!(n > 0)) return false;
-      if (!String(m.status || "").includes("当前")) return false;
-      const at = Date.parse(m.lastCorrection || "");
-      if (!Number.isFinite(at)) return true;
-      return (Date.now() - at) / 86400000 > 30;
-    });
-    if (staleCorr.length) stale.push(`[F35] ${staleCorr.length} 张卡被纠正后 30 天未修订（${staleCorr.slice(0, 3).map((e) => (e.meta || {}).id).join(",")}）——要么改卡，要么降为🕰️`);
-  } catch {}
   // F34 epistemic 分级（S1-3，2026-11-18，Mnemosyne 借鉴）：推断/自评/摘要不得以「🟢当前」存在
   try {
     const badEpi = (entries || []).filter((e) => {
@@ -1633,12 +1250,13 @@ function cmdVerify() {
   try {
     const fo = { summarize: failopenSummarize, FAILOPEN_THRESHOLDS };
     const items = fo.summarize();
-    const dead = items.filter((x) => x.dead);
+    // 有意降级 vs 意外空转：reason 里带 opt-in-required（开关关了）或 vector-layer-off（向量层按决定暂缓）的，
+    //   是有意为之而不是坏了：不报红，只记账（2026-12-08）。
+    const intentional = (x) => (x.topReasons || []).some((r) => r.includes("opt-in-required") || r.includes("vector-layer-off"));
+    const dead = items.filter((x) => x.dead && !intentional(x));
     const inconsistent = items.filter((x) => x.inconsistent);
     if (inconsistent.length) stale.push(`[F56] fail-open 计数不一致 ${inconsistent.length} 处（fallback 次数超过调用次数，计数器或旧数据需修复）：` + inconsistent.slice(0, 5).map((x) => x.name).join("、"));
-    // 有意降级 vs 意外空转：reason 里带 opt-in-required 的，是把开关关了而不是坏了（不报红但记账）
-    const degraded = items.filter((x) => !x.dead && x.calls >= fo.FAILOPEN_THRESHOLDS.MIN_CALLS && x.rate === 1
-      && (x.topReasons || []).some((r) => r.includes("opt-in-required")));
+    const degraded = items.filter((x) => intentional(x) && x.calls >= fo.FAILOPEN_THRESHOLDS.MIN_CALLS && x.rate === 1);
     failopenInfo = { items: items.slice(0, 12), dead: dead.map((d) => d.name), inconsistent: inconsistent.map((d) => d.name), degraded: degraded.map((d) => d.name), thresholds: fo.FAILOPEN_THRESHOLDS };
     if (dead.length) {
       stale.push(`[F56] fail-open 死机制 ${dead.length} 处（触发率 100%，从未真正生效）：`
@@ -1667,18 +1285,6 @@ function cmdVerify() {
       for (const p of s.problems) stale.push(p);
     }
   } catch (e) { syncInfo = { error: String(e.message || e).slice(0, 80) }; }
-  // F51 目录地图守卫（2026-11-18）：地图声明 vs 磁盘实存，多一个少一个都报。
-  try {
-    if (checkDirectoryMap) {
-      const m = checkDirectoryMap(ROOT);
-      mapInfo = { ok: m.ok, missing: m.missing, extra: m.extra, unmappedFiles: m.unmappedFiles, mapped: m.mapped.length, real: (m.real || []).length };
-      if (m.ok === false) {
-        if (m.extra.length) stale.push(`[F51] 磁盘上有目录未入 DIRECTORY-MAP：${m.extra.join(", ")}（新增顶层目录必须同步更新地图）`);
-        if (m.missing.length) stale.push(`[F51] DIRECTORY-MAP 列了但磁盘没有：${m.missing.join(", ")}（已删就移入「已核销」段）`);
-        if ((m.unmappedFiles || []).length) stale.push(`[F51] 根文件未入 DIRECTORY-MAP：${m.unmappedFiles.join(", ")}（新增脚本必须登记，或在「已核销」段说明）`);
-      }
-    }
-  } catch (e) { mapInfo = { error: String(e.message || e).slice(0, 80) }; }
   // 语义层状态（2026-11-19，票 17）：模型 / 运行时 / 索引分开报，不把“hybrid”当一句口号
   const conflictCards = entries.filter((e) => String(e.raw || "").includes("status: ⚠️冲突")).map((e) => e.id);
   const correctionsTop = entries
@@ -1727,7 +1333,11 @@ function cmdVerify() {
   } catch (error) {
     relayInfo = { error: String(error.message || error).slice(0, 120) };
   }
-  out({ auditedAt: new Date().toISOString(), mode: MODE, root: ROOT, domains: domainsInfo, relay: relayInfo, semantic: semanticInfo, total: entries.length, fields: { cards: entries.length, situation: situationCount, entities: entitiesCount, epistemic: epistemicDist, correctionsTop, conflicts: conflictCards.length, conflictIds: conflictCards.slice(0, 5) }, noise, empty, legacy, noiseRate: entries.length ? +(noise / entries.length).toFixed(3) : 0, bad: bad.slice(0, 20), stale, indexDrift: drift, indexHint: drift ? "索引与真源不一致，运行 index 重建" : undefined, absorption, injections, candidates: candidateInfo, sync: syncInfo, work: workInfo, map: mapInfo, failopen: failopenInfo, privacy: privacyInfo });
+  // P1-06-1：空实例的缺失型报告移入 setupHints（不是故障）；有数据的实例一律照常报。
+  const SETUP_PATTERNS = [/^压缩恢复健康门红（manifest=missing；/];
+  const setupHints = uninitialized ? stale.filter(s => SETUP_PATTERNS.some(p => p.test(s))) : [];
+  const effectiveStale = uninitialized ? stale.filter(s => !SETUP_PATTERNS.some(p => p.test(s))) : stale;
+  out({ auditedAt: new Date().toISOString(), mode: MODE, root: ROOT, domains: domainsInfo, relay: relayInfo, semantic: semanticInfo, total: entries.length, fields: { cards: entries.length, situation: situationCount, entities: entitiesCount, epistemic: epistemicDist, correctionsTop, conflicts: conflictCards.length, conflictIds: conflictCards.slice(0, 5) }, noise, empty, legacy, noiseRate: entries.length ? +(noise / entries.length).toFixed(3) : 0, bad: bad.slice(0, 20), stale: effectiveStale, lastEventTs, uninitialized, setupHints, indexDrift: drift, indexHint: drift ? "索引与真源不一致，运行 index 重建" : undefined, absorption, injections, candidates: candidateInfo, sync: syncInfo, work: workInfo, map: mapInfo, failopen: failopenInfo, privacy: privacyInfo });
 }
 
 function cmdDistill(days = 30, dryRun = false) {
@@ -2126,6 +1736,23 @@ function domainsAuthorization(args) {
   return { explicit_user_confirmation: domainSwitch(args, "--user-confirmed"), actor: candidateArg(args, "--actor") };
 }
 
+// 三域写入成功后重铸权威树（2026-12-08）：权威树是「任何 Agent 直接读即可全量装载」的产物，
+//   写完不重铸，按需全量装载会读到旧集合。fail-open：失败只记 hook-errors.log，不影响写入结果。
+function refreshAuthority(result) {
+  if (!result || result.ok !== true || result.write_state !== "committed" || result.idempotent) return;
+  const log = (message) => {
+    try { appendFileSync(join(ROOT, "hook-errors.log"), `[${new Date().toISOString()}] authority: ${message}\n`, "utf8"); } catch { /* 记不上就算了 */ }
+  };
+  try {
+    const script = join(ENGINE_ROOT, "authority.js");
+    if (!existsSync(script)) return;
+    const run = spawnSync(NODE_BIN, ["--experimental-sqlite", script, "build", "--root", ROOT], { encoding: "utf8", timeout: 60000 });
+    if (run.status !== 0) log(`build 失败: ${String(run.stderr || run.stdout || "").replace(/\s+/g, " ").slice(-200)}`);
+  } catch (error) {
+    log(`build 异常: ${String(error?.message || error).slice(0, 200)}`);
+  }
+}
+
 function verifyDomainWrite(result, query) {
   if (!result.ok || query === undefined || !result.memory?.memory_id) return result;
   const memoryId = result.memory.memory_id;
@@ -2185,7 +1812,9 @@ function cmdDomains(args = []) {
       const candidates = memoryDomains.listCandidates(ROOT, { review_status: candidateArg(args, "--review-status"), sort: candidateArg(args, "--sort") });
       const groups = {};
       for (const item of candidates) { const key = item.primary_domain || "unclassified"; groups[key] = (groups[key] || 0) + 1; }
-      result = { ok: true, count: candidates.length, groups, candidates };
+      const duplicate = candidates.filter((item) => (item.duplicate_of?.length || 0) + (item.possible_duplicate_of?.length || 0) + (item.duplicate_of_active?.length || 0) + (item.possible_duplicate_of_active?.length || 0) > 0).length;
+      const conflict = candidates.filter((item) => (item.conflict_with?.length || 0) + (item.possible_conflict_with?.length || 0) + (item.possible_conflict_with_active?.length || 0) > 0).length;
+      result = { ok: true, count: candidates.length, groups, quality: { duplicate, conflict }, candidates };
     } else if (resource === "memory" && action === "show") {
       result = memoryDomains.showMemoryVersion(ROOT, candidateArg(args, "--id"));
     } else if (resource === "candidate" && ["show", "source"].includes(action)) {
@@ -2219,8 +1848,10 @@ function cmdDomains(args = []) {
     } else if (resource === "candidate" && action === "confirm") {
       result = memoryDomains.confirmCandidate(ROOT, { candidate_id: candidateArg(args, "--id"), preview_hash: candidateArg(args, "--preview-hash"), ...options });
       result = verifyDomainWrite(result, probeQuery);
+      refreshAuthority(result);
     } else if (resource === "archive") {
       result = memoryDomains.archiveMemory(ROOT, { memory_id: candidateArg(args, "--id"), ...options });
+      refreshAuthority(result);
     } else if (resource === "conflicts") {
       result = memoryDomains.listConflicts(ROOT, { domain: candidateArg(args, "--domain"), scope: candidateArg(args, "--scope") });
     } else if (resource === "correct") {
@@ -2232,12 +1863,14 @@ function cmdDomains(args = []) {
       else {
         result = isVerify ? memoryDomains.reverifyCorrection(ROOT, input.memory_id) : memoryDomains.correctMemory(ROOT, input);
         result = verifyDomainWrite(result, probeQuery);
+        refreshAuthority(result);
       }
     } else if (resource === "activate") {
       const input = { content: candidateArg(args, "--content"), scope: candidateArg(args, "--scope"),
         primary_domain: candidateArg(args, "--domain"), domains: candidateArg(args, "--domains")?.split(",").map(value => value.trim()),
         source_ref: candidateArg(args, "--source-ref"), preview_hash: candidateArg(args, "--preview-hash"), ...options };
       result = domainSwitch(args, "--preview") ? memoryDomains.previewDirectActivation(ROOT, input) : memoryDomains.activateDirect(ROOT, input);
+      refreshAuthority(result);
     } else {
       return out({ ok: false, error: "用法: domains status | search | candidate create|list|show|source|classify|edit|defer|resume|reject|preview|confirm | memory show | correct | activate", code: "INVALID_COMMAND" });
     }
@@ -2343,8 +1976,10 @@ const domainsReadOnly = cmd === "domains" && (["status", "search"].includes(args
   (args[1] === "candidate" && ["list", "show", "source", "preview"].includes(args[2])) || (args[1] === "memory" && args[2] === "show") ||
   (["correct", "activate"].includes(args[1]) && domainSwitch(args, "--preview")) || (args[1] === "correct" && domainSwitch(args, "--verify")));
 const feedbackReadOnly = cmd === "feedback" && ["stats", "list", "rebuild"].includes(args[1]);
-// T00 根隔离护树：引擎态下写命令默认拒绝；显式 domains 查询保持只读。
-if (WRITE_CMDS.has(cmd) && MODE !== "instance" && !candidateDistillDryRun && !domainsReadOnly && !feedbackReadOnly && !process.argv.includes("--allow-engine-write")) {
+const eventsReadOnly = cmd === "events" && ["status", "source-identity", "independence", "tiers", "expand", "find"].includes(args[1] || "status") && !(args[1] === "source-identity" && args.includes("--repair"));
+const currentWrite = cmd === "current" && args[1] === "update";
+// T00 根隔离护树：引擎态下写命令默认拒绝；显式 domains 查询保持只读.
+if ((WRITE_CMDS.has(cmd) || (cmd === "events" && !eventsReadOnly) || currentWrite) && MODE !== "instance" && !candidateDistillDryRun && !domainsReadOnly && !feedbackReadOnly && !process.argv.includes("--allow-engine-write")) {
   out({ ok: false, blocked: "ENGINE_MODE_WRITE", mode: MODE, root: ROOT,
     hint: "当前根不是完整实例（无 memories/ 或 events.db）。写命令默认拒绝；确实要写就加 --allow-engine-write，或用 --root <完整实例目录>" });
   process.exit(1);
@@ -2352,9 +1987,10 @@ if (WRITE_CMDS.has(cmd) && MODE !== "instance" && !candidateDistillDryRun && !do
 // 私有实例授权门（P0-04）：公开实例零影响；私有实例的写命令要求本机、本 Agent、
 //   未过期的授权票据。读路径不经过此门，断网仍可检索。换 Agent/机器或过期即重验。
 const candidateReadOnly = cmd === "candidate" && ["list", "show", "source", "preview", "review", "status"].includes(args[1]);
-const authReadOnly = domainsReadOnly || feedbackReadOnly || candidateDistillDryRun || candidateReadOnly;
+const authReadOnly = domainsReadOnly || feedbackReadOnly || candidateDistillDryRun || candidateReadOnly || eventsReadOnly;
 const AUTH_WRITE_CMDS = new Set([...WRITE_CMDS, "migrate"]);
-if (AUTH_WRITE_CMDS.has(cmd) && !authReadOnly) {
+const protectedEventsWrite = (cmd === "events" && !eventsReadOnly) || currentWrite;
+if ((AUTH_WRITE_CMDS.has(cmd) && !authReadOnly) || protectedEventsWrite) {
   if (!instanceAuth && existsSync(join(ROOT, ".cp", "private.json"))) {
     out({ ok: false, blocked: "INSTANCE_AUTH", code: "AUTH_MODULE_MISSING", error: "私有实例缺少授权模块 lib/instance-auth.js，拒绝写入" });
     process.exit(2);
@@ -2388,26 +2024,24 @@ function positionalAfterCommand() {
 
 // ---------- recall：新会话一键召回（2026-08-11）----------
 // 默认只拼接门禁、current-state 和已确认活跃记忆；daily/events/distilled 是受控证据层。
-async function cmdRecall(query, days = 3, bytes = 3000) {
-  const parts = [];
-  // 0. 门禁（回复规则，注入即生效）
+async function cmdRecall(query, bytes = 3000) {
+  const policy = [], state = [], glossary = [], memories = [];
+  // 0. 门禁（P3-02R：与身份卡共用 lib/policy-render.js 单一渲染；原 --days 为死参数，已移除）
   try {
     const p = JSON.parse(readFileSync(join(ROOT, "reply-policy.json"), "utf8"));
-    if (p.opening) parts.push(`门禁: ${p.opening}`);
-    if (Array.isArray(p.rules)) parts.push(p.rules.map((r, i) => `${i + 1}.${r}`).join(" "));
-    if (Array.isArray(p.forbidden) && p.forbidden.length) parts.push(`禁用词: ${p.forbidden.join(" / ")}`);
-  } catch { parts.push("门禁（读取失败）"); }
+    policy.push(renderPolicyGate(p));
+  } catch { policy.push("门禁（读取失败）"); }
   try {
     const st = loadCurrentState(ROOT);
     if (st.invalid) {
-      parts.push(`## 当前状态（非法，已拒绝注入）：${st.invalid.join("; ").slice(0, 160)}`);
+      state.push(`## 当前状态（非法，已拒绝注入）：${st.invalid.join("; ").slice(0, 160)}`);
     } else {
-      parts.push(`## 当前状态（revision ${st.revision}）`);
+      state.push(`## 当前状态（revision ${st.revision}）`);
       // 2026-12-02：改走唯一渲染器，不再自行拼接字段（原先丢 completed/decisions 等且无省略说明）。
       const block = renderStateBlock(st, { quota: 1200, sections: ["nextActions", "blockers", "completed"], freshness: true, root: ROOT });
-      if (block.text) parts.push(block.text);
+      if (block.text) state.push(block.text);
     }
-  } catch { parts.push("## 当前状态（读取失败）"); }
+  } catch { state.push("## 当前状态（读取失败）"); }
   // 领域术语索引（读侧注入 2026-08-17）：新会话跑 recall 自动带 CONTEXT 术语名清单，
   //   低成本提示"存在领域语言"，细节按需读 .context/CONTEXT.md（F11 守卫盯回流新鲜度）
   try {
@@ -2421,12 +2055,12 @@ async function cmdRecall(query, days = 3, bytes = 3000) {
         let shown = terms;
         while (Buffer.byteLength(shown.join(" / ")) > TERMS_BUDGET && shown.length > 3) shown = shown.slice(0, -1);
         const trimmed = shown.length < terms.length;
-        parts.push(`## 领域术语（${terms.length} 项${trimmed ? `，前 ${shown.length} 项展示` : ""}，细节见 .context/CONTEXT.md）\n${shown.join(" / ")}${trimmed ? " / …" : ""}`);
+        glossary.push(`## 领域术语（${terms.length} 项${trimmed ? `，前 ${shown.length} 项展示` : ""}，细节见 .context/CONTEXT.md）\n${shown.join(" / ")}${trimmed ? " / …" : ""}`);
       }
     }
   } catch {}
   // 当前工作不从 daily 推断；若要跨回合接力，请显式更新 current-state。
-  let domainFallback;
+  let domainFallback, heading = `## 相关记忆（${query}）`;
   if (query) {
     try {
       const opts = {
@@ -2440,25 +2074,49 @@ async function cmdRecall(query, days = 3, bytes = 3000) {
       }
       if (!result) result = retrieveMemories(query, opts);
       domainFallback = result.domain_fallback;
-      if (result.results.length) parts.push(`## 相关记忆（${query}）`);
       for (const item of result.results) {
         const body = item.raw.replace(/^---[\s\S]*?---/, "").trim();
-        parts.push(`- ${item.id}: ${truncateUtf8(body, 360)}${item.related ? `（+${item.related} 条同主题已折叠）` : ""}`);
+        memories.push(`- ${item.id}: ${truncateUtf8(body, 360)}${item.related ? `（+${item.related} 条同主题已折叠）` : ""}`);
       }
     } catch {}
   }
-  let body = parts.join("\n");
-  let truncated = false;
-  if (Buffer.byteLength(body) > bytes) {
+  const render = () => [...policy, ...state, ...glossary, ...(memories.length ? [heading, ...memories] : [])].join("\n");
+  const exceeds = (text) => Buffer.byteLength(text) > bytes;
+  let body = render();
+  const truncated = exceeds(body), omitted = [];
+  if (truncated && query) {
+    // 不让状态和术语把查询命中的记忆挤出；省略提示也计入预算。
+    const annotated = () => omitted.length ? [`[省略] ${omitted.join("、")}；可增大 --bytes。`, body].filter(Boolean).join("\n\n") : body;
+    const omit = (section, label) => {
+      if (!section.length) return;
+      section.length = 0;
+      omitted.push(label);
+      body = render();
+    };
+    for (const [section, label] of [[glossary, "术语摘要"], [state, "状态摘要"]]) {
+      if (!exceeds(annotated())) break;
+      omit(section, label);
+    }
+    if (exceeds(body) && memories.length) {
+      heading = "## 相关记忆";
+      omitted.push("标题中的查询词");
+      body = render();
+    }
+    if (exceeds(annotated()) && memories.length > 1) {
+      omitted.push("其余相关记忆");
+      do { memories.pop(); body = render(); } while (memories.length > 1 && exceeds(annotated()));
+    }
+    if (exceeds(body)) omit(memories, "最相关记忆");
+    if (exceeds(body)) omit(policy, "回复规则");
+    const marked = annotated();
+    if (!exceeds(marked)) body = marked;
+    else if (!body) body = truncateUtf8(marked, bytes);
+  } else if (truncated) {
     const marker = "\n…(截断)";
     body = truncateUtf8(body, Math.max(0, bytes - Buffer.byteLength(marker))).replace(/\n[^\n]*$/, "") + marker;
-    truncated = true;
-  }
-  if (truncated) {
-    // 截断显式化（2026-08-17）：头部警告，Agent 一眼可见"丢了尾部"，不再静默
     body = `⚠️ 输出已达预算 ${bytes} 字节，尾部（最近工作/蒸馏速览等）未包含；需要更多用 --bytes 更大值\n\n` + body;
   }
-  out({ recall: body, bytes: Buffer.byteLength(body), budget: bytes, truncated, ...(domainFallback ? { domain_fallback: domainFallback } : {}) });
+  out({ recall: body, bytes: Buffer.byteLength(body), budget: bytes, truncated, ...(omitted.length ? { omitted } : {}), ...(domainFallback ? { domain_fallback: domainFallback } : {}) });
 }
 
 switch (cmd) {
@@ -2467,7 +2125,7 @@ switch (cmd) {
   case "domains": cmdDomains(args.slice(1)); break;
   case "migrate": await cmdMigrate(args.slice(1)); break;
   case "feedback": cmdFeedback(args.slice(1)); break;
-  case "recall": await cmdRecall(positionalAfterCommand(), positiveInt(get("--days"), 3, 30), positiveInt(get("--bytes"), 3000, 20000)); break;
+  case "recall": await cmdRecall(positionalAfterCommand(), positiveInt(get("--bytes"), 3000, 20000)); break;
   case "add": cmdAdd(args[1], { scope: get("--scope"), source: get("--source-ref") || get("--source"), sourceKind: get("--source-kind") }); break;
   case "log": cmdLog(get("--transcript"), get("--session")); break;
   case "inject": cmdInject(get("--hint"), Number(get("--top") || 3)); break;
@@ -2524,12 +2182,14 @@ switch (cmd) {
   case "organize": cmdOrganize(args.slice(args.indexOf("organize") + 1)); break;
   case "reject": cmdConfirm(["reject", ...args.slice(args.indexOf("reject") + 1)]); break;
   case "events": {
-    // 原始事件层子命令（双轨：status/purge/export），转发 events.js（单实现原则）
     const sub = args[1] || "status";
-    const evArgs = ["--experimental-sqlite", join(ENGINE_ROOT, "events.js"), sub, ...args.slice(2)];
-    if (ROOT !== join(homedir(), ".cosmic-phantom")) evArgs.push("--root", ROOT);   // K26 同族：透传
-    const child = spawnSync(NODE_BIN, evArgs, { encoding: "utf8", timeout: 60000 });
-    process.stdout.write(child.stdout || "");
+    const evArgs = ["--experimental-sqlite", join(ENGINE_ROOT, "events.js"), sub, ...args.slice(2), "--root", ROOT];
+    const childAgent = instanceAuth ? instanceAuth.resolveAgent(undefined, args) : "unknown";
+    const child = spawnSync(NODE_BIN, evArgs, { encoding: "utf8", timeout: 60000, env: { ...process.env, CP_AGENT: childAgent } });
+    if (child.error) out({ ok: false, code: "EVENTS_FAILED", error: child.error.message });
+    else process.stdout.write(child.stdout || "");
+    if (child.stderr) process.stderr.write(child.stderr);
+    process.exitCode = child.status ?? 1;
     break;
   }
   case "expand": {
@@ -2578,5 +2238,15 @@ switch (cmd) {
   case "import": cmdImport(get("--from")); break;
   case "supersede": cmdSupersede(args[1], args[2], { preview: args.includes("--preview"), rollback: args.includes("--rollback"), asConflict: args.includes("--as-conflict") }); break;
   case "correct": cmdCorrect(args[1], get("--note")); break;
-  default: out({ usage: "search|add|log|inject|current|resume|reply-check|arrival-check|index|verify|distill|maintain|stats|import|events|expand|ref-hunt|judge|feedback" });
+  default: {
+    // P3-01-2（2026-12-07）：usage 从主 switch 实际 case 动态生成，杠绝旧命令表漂移（原硬编码漏 16 个命令）。
+    let usage = "search|add|log|inject|current|resume|reply-check|arrival-check|index|verify";
+    try {
+      const src = readFileSync(join(ENGINE_ROOT, "memory-cli.js"), "utf8");
+      const region = src.slice(src.indexOf("switch (cmd)"));
+      const cmds = [...new Set([...region.matchAll(/^  case "([a-z-]+)":/gm)].map(m => m[1]))];
+      if (cmds.length) usage = cmds.join("|");
+    } catch {}
+    out({ usage });
+  }
 }

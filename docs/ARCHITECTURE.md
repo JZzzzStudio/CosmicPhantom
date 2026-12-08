@@ -29,9 +29,9 @@ current-state.json ← 接力状态（revision 防覆盖）
 | `events.db` | ❌ 不直接改写 | 适配器 / `log_turn` / 审计事件追加 |
 | `daily/` | ✅ 可重放重建 | `events.js project` |
 | `distilled/` | ⚠️ 归档可留，精华可重建 | `distill` |
-| `candidates/` | ✅ 可拒绝、保留历史 | 兼容队列；三域事件提纯显式写入 `candidates/unclassified/` |
-| `memories/` | ❌ 不由派生层覆盖（状态可变） | 旧版用户确认 / 受控写入 |
-| `domains/<domain>/memories/` | ❌ 不由派生层覆盖（状态可变） | 三域候选经显式授权确认后写入；默认检索和注入只读取常驻组合 |
+| `candidates/` | ✅ 可拒绝、保留历史 | 旧提取器 / MCP / 迁移；三域 P1 使用隔离子目录 |
+| `memories/` | ❌ 不由派生层覆盖（状态可变） | 旧版用户确认 / 受控写入；旧默认检索与注入保持兼容 |
+| `domains/<domain>/memories/` | ❌ 不由派生层覆盖（状态可变） | 三域候选经显式授权确认后写入；旧默认检索/注入不读取 |
 | `data/memory-audit/` | ❌ 不可当作缓存丢弃；仅保留最小审计字段 | 三域候选确认/拒绝；不保存正文 |
 | `memory-index.db` / `vectors.json` / `links.json` / `views/` | ✅ 派生 | `index` / `embed build` / `relink` |
 
@@ -47,23 +47,8 @@ current-state.json ← 接力状态（revision 防覆盖）
 5. **证据分级**：`epistemic=inference|self_eval|summary` 不得与 `🟢当前 + 偏好` 同时出现（`validate.js` + F34 双保险）。
 6. **检索分 ≠ 准入**：`score` 只用于排序；能否进上下文由准入闸（内容字下限 + 罕见字 + 非通用二字词）决定。
 7. **评测隔离**：题集 sha256 冻结；基线只追加到 `eval/baseline-history.jsonl`，不覆盖。
-8. **一个实例就是一个项目**：项目边界由实例根决定，没有额外的项目 id；换项目 = 换实例目录，换 Agent = 指向同一目录。不得从当前目录、仓库地址或关键词推断实例。
-9. **状态只有一份**：接力状态写实例根的 `current-state.json`，时间戳写 `state-timestamps.json`；同一实例不允许多份并行状态。
-10. **注入只说一份、说真话**：同一次输出里门禁与状态各出现一次；列表按条装、装不下整条丢并报出省略条数与展开命令；超期项标天数，缺时间戳的项标“无时间戳”；历史决定默认不进常驻注入，按需查询。
 
 ---
-
-## 2.5 接力状态
-
-```text
-实例根（--root / CP_ROOT）
-  → current-state.json（目标、摘要、已完成、待办、阻塞、验证）
-  → state-timestamps.json（TTL：待办 30 天、阻塞 14 天）
-  → 注入：身份卡（门禁/画像/义务/活跃记忆）＋恢复胶囊（状态/来源新鲜度）
-  → 查询：current-state show/render、decisions list/tag
-```
-
-- 守卫：F6 快照一致性、`OMISSION_UNREPORTED`、`DECISION_IN_RESIDENT`。
 
 ## 3. 关键模块
 
@@ -71,9 +56,10 @@ current-state.json ← 接力状态（revision 防覆盖）
 |---|---|---|
 | `events.js` | SQLite 真源、摄取/投影/索引/coverage | 只增不改；`openDb()` 负责迁移（新增列 fail-open） |
 | `memory-retrieval.js` | 分词、BM25/TF、折叠、准入闸、hybrid 融合 | 纯函数优先，便于单测；不得依赖网络 |
-| `memory-cli.js` | 兼容命令、默认搜索和三域审阅 | 输出 JSON 到 stdout；默认读取项目域工作区记忆和偏好域全局记忆 |
-| `memory-domains.js` | 三域候选生命周期、显式域检索和纠错版本 | 事件提纯仅创建待审候选；归类、确认和纠错要求 `--user-confirmed --actor` |
+| `memory-cli.js` | 旧版命令及隔离的 `domains` 子命令 | 输出 JSON 到 stdout；旧 `search` / `inject` 不读取三域目录 |
+| `memory-domains.js` | 三域候选生命周期、显式域检索和纠错版本 | 写操作要求 `--user-confirmed --actor`；域检索必须指定单域或显式跨域 |
 | `embed.js` | onnxruntime + BGE 向量 | 模型/运行时缺失 → `null`，调用方降级 |
+| `link-graph.js` | `superseded_by` / `ref` 图 | 只读查询 + 重建，不发明关系 |
 | `resources/mcp-server/index.js` | 12 个 MCP 工具 | 所有写操作转发 CLI，不重复实现校验 |
 | `<host>-adapter.js` | 一类 JSONL 或 transcript 会话源 → events | 适配器必须保留来源实例、记录 ID 和 revision；内容哈希不能单独充当身份 |
 | `cp-autopilot`（hook） | 每轮 auto-ingest + 回复质检 + 提醒注入 | fail-open，绝不阻塞会话 |

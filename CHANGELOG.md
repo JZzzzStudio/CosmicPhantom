@@ -1,8 +1,35 @@
 # Changelog
 
+## 1.02 — 2026-12-04
+
+主题：项目待办成为一等实体，开工时由系统带出。
+
+### Added
+
+- 项目待办实体化：`todo-view.js` 把 project 域实体解析成计数、P0 焦点、父子树与异常报告
+- `lib/todo-render.js`：带预算的待办段渲染；超预算先砍焦点，计数与全量指针必留
+- 注入链带出待办：身份卡新增 `<todo-state>`；`update-snapshot` 把同一段写进 AGENTS.md 快照
+- `scripts/import-backlog-todos.mjs`：把 `pro/cp-backlog` 台账落成 project 域实体（dry-run 默认）
+- 宿主扩展 `host-extensions/cp-context-inject.mjs`：`before_agent_start` 注入身份卡与恢复胶囊（保留，当前宿主未接）
+- `scripts/install-host-extensions.cjs --pi`：安装到 Pi 扩展目录
+
+### Changed
+
+- `inject --report/--verify` 口径与真实注入一致：身份卡不再重复计入状态块（5561→3196B），预算告警不再虚高
+- 身份卡预算新增 `todo` 段（420B），待办段在状态块之后、收尾义务之前
+
+### Fixed
+
+- 测试沙箱清单跟随层 5 删除：去掉 `link-graph.js` / `graph-refine.js` / `graph-edges.js`，补 `lib/state-render.js`
+
+### Known
+
+- 标题字段加权（`CP_TITLE_WEIGHT`）默认关闭：同集 heldout MRR .8333→.75、nDCG .6399→.5377，不达门槛
+- 恢复胶囊仍无宿主链路；其状态内容当前由 AGENTS.md 快照承载
+
 ## 1.01 — 2026-12-03
 
-首个按对外版本号发布的版本。内部 semver 为 `1.0.1`，后续 1.02 / 1.03 对应 `1.0.2` / `1.0.3`，规则见 [docs/RELEASES.md](docs/RELEASES.md)。
+首个按对外版本号发布的版本。版本号统一用两位次版本格式：1.01、1.02，下一版是 1.03；不使用 1.0.x 写法。规则见 [docs/RELEASES.md](docs/RELEASES.md)。
 
 ### Added
 

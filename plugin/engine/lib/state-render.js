@@ -17,6 +17,9 @@ import { STATE_TTL_DAYS, stateItemKey } from "./state-contract.js";
 
 export const STATE_SECTIONS = [
   { key: "nextActions", label: "下一步" },
+  // 禁止/已否决清单（2026-12-07，T3 实证）：压缩后新会话对“不许做什么”只能答 UNKNOWN。
+  //   放在 blockers 前、nextActions 后：先知道要做什么，再知道不能碰什么。
+  { key: "doNot", label: "禁止" },
   { key: "blockers", label: "阻塞" },
   { key: "completed", label: "已完成" },
   { key: "decisions", label: "决定" },
@@ -24,7 +27,7 @@ export const STATE_SECTIONS = [
   { key: "workingFiles", label: "工作文件" },
 ];
 // 默认即“常驻集合”：不含 decisions。要全量必须显式 sections:"all"。
-const DEFAULT_SECTIONS = ["nextActions", "blockers", "completed", "verification", "workingFiles"];
+const DEFAULT_SECTIONS = ["nextActions", "doNot", "blockers", "completed", "verification", "workingFiles"];
 
 const escapeXml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const byteLen = (value) => Buffer.byteLength(value, "utf8");
@@ -52,6 +55,8 @@ function itemAge(timestamps, field, item, now) {
 
 function freshnessLabel(field, item, timestamps, now) {
   if (!timestamps) return "";
+  // doNot 是常驻约束，没有 TTL 也没有“重新确认”语义；给它标「无时间戳」只会刷屏（T3 实证）。
+  if (field === "doNot") return "";
   const age = itemAge(timestamps, field, item, now);
   const limit = STATE_TTL_DAYS[field];
   if (age === null) return " ⚠️ 无时间戳";
@@ -91,6 +96,10 @@ export function renderStateBlock(state, options = {}) {
   if (state.status) header.push({ section: "status", label: "状态", line: `status: ${safe(state.status)}` });
   if (state.objective) header.push({ section: "objective", label: "目标", line: `objective: ${safe(state.objective)}` });
   if (state.summary) header.push({ section: "summary", label: "摘要", line: `summary: ${safe(state.summary)}` });
+  // 完成判定/验证方式（2026-12-07）：压缩后新会话要知道“做到什么算完”和“怎么证明”，
+  //   否则只能答 UNKNOWN（T2 实证 5 题里的 2 题）。
+  if (state.doneWhen) header.push({ section: "doneWhen", label: "完成判定", line: `完成判定: ${safe(state.doneWhen)}` });
+  if (state.verifyCmd) header.push({ section: "verifyCmd", label: "验证方式", line: `验证方式: ${safe(state.verifyCmd)}` });
   const age = stateAgeDays(state.updatedAt, now);
   if (state.updatedAt) {
     const label = rawLabels ? "updated" : "更新";

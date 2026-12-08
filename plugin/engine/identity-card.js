@@ -4,6 +4,22 @@ import { join } from "node:path";
 import { loadCurrentState } from "./current-state.js";
 import { renderStateBlock } from "./lib/state-render.js";
 import { loadInjectConfig } from "./inject-config.js";
+// 可选模块（P3-02R/P2-04 沙箱兼容）：测试沙箱可能只复制部分依赖；缺失时降级（无待办段、门禁内联回退），不崩。
+//   生产与完整沙箱仍加载共享模块（单一实现）；回退逻辑与 lib/policy-render.js 逐字一致。
+let loadTodoView = () => ({ counts: { open: 0, byPriority: {} }, focus: [], errors: [], orphans: [] });
+let renderTodoBlock = () => ({ text: "", omitted: [], bytes: 0 });
+let renderPolicyGate = (policy, options = {}) => {
+  const escape = typeof options.escape === "function" ? options.escape : (v) => String(v ?? "");
+  const p = policy && typeof policy === "object" ? policy : {};
+  const lines = ["回复门禁:", escape(p.opening || "先复述理解并确认，再给结论。")];
+  const rules = Array.isArray(p.rules) ? p.rules.map((r, i) => `${i + 1}.${escape(r)}`).join("\n") : "";
+  if (rules) lines.push(rules);
+  if (Array.isArray(p.forbidden) && p.forbidden.length) lines.push(`禁用词: ${escape(p.forbidden.join(" / "))}`);
+  return lines.join("\n");
+};
+try { ({ loadTodoView } = await import("./todo-view.js")); } catch {}
+try { ({ renderTodoBlock } = await import("./lib/todo-render.js")); } catch {}
+try { ({ renderPolicyGate } = await import("./lib/policy-render.js")); } catch {}
 
 function escapeXml(value) {
   return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -57,10 +73,8 @@ function activeMemoryBlock(root, scope) {
 function policyBlock(root, quota = 520) {
   try {
     const policy = JSON.parse(readFileSync(join(root, "reply-policy.json"), "utf8").replace(/^\uFEFF/, ""));
-    // 全量门禁（10 条规则 + 禁用词）逐条编号，杜绝“新会话忘回复偏好”
-    const rules = Array.isArray(policy.rules) ? policy.rules.map((rule, index) => `${index + 1}.${escapeXml(rule)}`).join("\n") : "";
-    const forbidden = Array.isArray(policy.forbidden) ? policy.forbidden.join(" / ") : "";
-    return truncateUtf8(`回复门禁:\n${escapeXml(policy.opening || "先给结论，再给理由。")}\n${rules}${forbidden ? `\n禁用词: ${escapeXml(forbidden)}` : ""}`, quota);
+    // P3-02R：门禁单一渲染，与 cmdRecall 共用 lib/policy-render.js
+    return truncateUtf8(renderPolicyGate(policy, { escape: escapeXml }), quota);
   } catch (error) {
     return `<!-- identity-card-error: reply-policy unavailable: ${escapeXml(error.message || error)} -->`;
   }
@@ -82,6 +96,8 @@ export function buildIdentityCard(root, options = {}) {
   const state = loadCurrentState(root);
   const errors = [];
   const head = `<identity-card source="cosmic-phantom" state-revision="${state.revision}">\n`;
+  // 权威声明（2026-12-07）：压缩后模型会同时看到摘要和注入块；不声明优先级就会双真源摇摆。
+  const authority = "权威声明: 本块来自磁盘真源；与对话摘要冲突时以本块为准，摘要只作背景。";
   const tail = "\n</identity-card>\n";
   const available = Math.max(200, budget - Buffer.byteLength(head + tail));
 
@@ -90,7 +106,14 @@ export function buildIdentityCard(root, options = {}) {
   const policy = policyBlock(root, Number.MAX_SAFE_INTEGER);
   if (policy.includes("identity-card-error")) errors.push(policy);
   const obligation = `会话收尾: 如工作状态变化，必须调用 update_current_state，expectedRevision=${state.revision}。`;
-  const flexible = { profile: 350, state: 600, active: 520 };
+  const flexible = { profile: 350, state: 600, todo: 420, active: 520 };
+
+  // 待办视图只读一次：二分预算会重复拼文本，但不能再扫一遍实体库。失败 fail-open。
+  let todoView = null;
+  if (options.includeTodo !== false) {
+    try { todoView = loadTodoView(root); }
+    catch (error) { errors.push(`<!-- identity-card-error: todo view unavailable: ${escapeXml(error.message || error)} -->`); }
+  }
 
   const activeMemory = activeMemoryBlock(root, options.scope || "global");
   const buildBody = (scale) => {
@@ -99,18 +122,21 @@ export function buildIdentityCard(root, options = {}) {
     const profile = profileBlock(root, quotas.profile);
     const stateBlock = options.includeState === false ? { text: "", omitted: [] } : renderStateBlock(state, {
       quota: quotas.state,
-      sections: ["nextActions", "blockers", "completed"],
+      sections: ["nextActions", "doNot", "blockers", "completed"],
       escape: escapeXml, freshness: true, root,
     });
     const active = truncateUtf8(activeMemory, quotas.active);
+    const todoBlock = todoView ? renderTodoBlock(todoView, { quota: quotas.todo, escape: escapeXml }) : { text: "", omitted: [] };
     const body = [
       profile ? `用户画像:\n${profile}` : "",
       policy,
+      authority,
       stateBlock.text,
+      todoBlock.text,
       obligation,
       active ? `已确认活跃记忆:\n${active}` : "",
     ].filter(Boolean).join("\n\n");
-    return { body, stateBlock };
+    return { body, stateBlock, todoBlock };
   };
 
   let low = 0, high = 1, selected = buildBody(0);
@@ -125,7 +151,7 @@ export function buildIdentityCard(root, options = {}) {
     if (Buffer.byteLength(candidate.body) <= available) { low = middle; selected = candidate; }
     else high = middle;
   }
-  let { body, stateBlock } = selected;
+  let { body, stateBlock, todoBlock } = selected;
   if (Buffer.byteLength(policy) > available) {
     errors.push("<!-- identity-card-error: reply policy exceeds identity card budget -->");
     body = truncateUtf8(policy, available);
@@ -139,6 +165,9 @@ export function buildIdentityCard(root, options = {}) {
     truncated: Buffer.byteLength(body) > available,
     stateTruncated: stateBlock.omitted.length > 0,
     stateOmitted: stateBlock.omitted,
+    todoTruncated: (todoBlock?.omitted || []).length > 0,
+    todoOmitted: todoBlock?.omitted || [],
+    todoBytes: Buffer.byteLength(todoBlock?.text || ""),
     errors,
   };
 }

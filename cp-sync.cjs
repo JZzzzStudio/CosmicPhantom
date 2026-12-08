@@ -41,6 +41,7 @@ function checkpointWal(dbPath) {
 }
 
 const DATA_ITEMS = [
+  "AUTHORITY.md",   // 权威记忆树（2026-12-07）：Agent 全量装载入口；生成物，但换机时要能直接拿走
   "events.db",   // 真源逐字事件库（2026-11-19 用户决定纳入接管：它是唯一无法重建的东西）
   'memories', 'candidates', 'daily', 'distilled', 'pro', '.context', 'work', 'views',
   'AGENTS.md', 'MEMORY.md', 'current-state.json', 'state-timestamps.json', 'resume-manifest.json',
