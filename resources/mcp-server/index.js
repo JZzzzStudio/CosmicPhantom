@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * mcp-server/index.js — 宇宙幻影 MCP 服务器（17 工具契约）
+ * mcp-server/index.js — 宇宙幻影 MCP 服务器（18 工具契约）
  *
  * 零依赖 stdio 实现（JSON-RPC 2.0 over stdio，不依赖 @modelcontextprotocol/sdk）
  * 单实现原则：工具全部转发 memory-cli.js（MCP 只是 CLI 的协议壳，防行为分叉）
@@ -8,20 +8,11 @@
  * 安全边界（v3.0 §5.2 关键实现细节）：store_memory 的 scope 只允许 global/workspace
  * 枚举值，不做路径拼接——从根上杜绝路径穿越。
  *
- * 工具:
- *   recall_memory   {query, top?}  检索（转发 CLI search）
- *   store_memory    {content, sourceRef, confidence, ...}  写入提纯候选（不直接激活）
- *   list_candidates {state?}  枚举提纯候选
- *   edit_candidate  {candidateId, content}  修改候选正文（不改来源指针）
- *   confirm_candidates {candidateIds|all}  用户确认后批量激活
- *   reject_candidates {candidateIds}  拒绝候选但保留审计记录
- *   log_turn        {transcript, session?}  写强制入口（转发 CLI log）
- *   list_memories   {scope?, status?}  枚举活跃记忆（不含候选）
- *   verify_memory    {}  审计报告（转发 CLI verify）
- *   get_current_state {}  读取跨窗口接力状态
- *   update_current_state {expectedRevision, patch, actor?, source?}  显式更新接力状态
- *   get_recovery_context {}  读取低 Token 回复规则与当前状态恢复胶囊
- *   —— 以下 4 个为只读双向链接工具（复用 link-graph.js 原语，纯查询无副作用）——
+ * 工具（18 个，完整定义见下方 TOOLS 数组）:
+ *   检索 recall_memory ｜ 写入链 store_memory→classify_candidate→preview_candidate_confirmation→confirm_candidates
+ *   候选管理 list_candidates / review_candidates / candidate_source / edit_candidate / defer_candidates / resume_candidates / reject_candidates
+ *   记忆与状态 list_memories / verify_memory / get_current_state / update_current_state / get_recovery_context / log_turn
+ *   （旧"双向链接工具"已随 link-graph.js 于 2026-12-03 下线，不再注册；勿再宣称。）
  */
 import { readFileSync, readdirSync, existsSync, statSync, appendFileSync, writeFileSync } from "node:fs";
 import { loadInjectConfig } from "../../inject-config.js";
@@ -36,9 +27,6 @@ let domainStore = null;
 try { domainStore = await import("../../memory-domains.js"); } catch {}
 
 const ENGINE_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
-// 双向链接层（P0 只读工具）：直接复用 link-graph.js 原语。
-// 与"单实现原则"不冲突——memory-cli 的 links/refs/lineage/graph 命令也只是这些原语的薄壳，
-// MCP 直接调用同一函数，零行为分叉；纯读、无副作用、不碰 events.db/memories。
 
 const DEFAULT_ROOT = join(homedir(), ".cosmic-phantom");
 const rootArgIndex = process.argv.indexOf("--root");
@@ -67,7 +55,6 @@ const CLI = join(ENGINE_ROOT, "memory-cli.js");
 const RESUME_CONTEXT = join(ENGINE_ROOT, "resume-context.js");
 const EVENTS = join(ENGINE_ROOT, "events.js");
 const NODE = existsSync(join(ENGINE_ROOT, "tools", "node", "node.exe")) ? join(ENGINE_ROOT, "tools", "node", "node.exe") : process.execPath;
-const VALID_STATUS = ["🟢当前", "⏳待验证", "🔜计划", "🕰️过去"];   // ⏳=待验证池（2026-08-28）
 
 // 日志降噪（2026-08-28 反查效率升级 E2）：MCP server 进程频繁重启导致重复行膨胀——
 // 同文本 60s 内幂等不重写；append 前体量守卫（>512KB 截半保留新半），防无限膨胀
@@ -111,10 +98,8 @@ function recallMemory(params) {
 function storeMemory(params) {
   const content = (params.content || "").trim();
   const sourceRef = String(params.sourceRef || "").trim();
-  const confidence = Number(params.confidence);
   if (!content) return text("内容为空", true);
   if (!sourceRef) return text("sourceRef 不能为空：候选必须可回溯到原始事件或工具结果", true);
-  if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) return text("confidence 必须是 0~1 的数字", true);
   const sourceKinds = ["user_said", "assistant_said", "told", "imagined", "inferred", "tool"];
   if (params.sourceKind !== undefined && !sourceKinds.includes(params.sourceKind)) return text("sourceKind 非法", true);
   if (params.scope !== undefined && !["global", "workspace"].includes(params.scope)) return text("scope 非法", true);
@@ -350,7 +335,7 @@ function updateCurrentStateTool(params) {
 // ---------- MCP 协议（JSON-RPC 2.0 over stdio） ----------
 const TOOLS = [
   { name: "recall_memory", description: "检索已确认活跃记忆；无证据时默认返回空并说明（候选和原始事件不进默认检索）", inputSchema: { type: "object", properties: { query: { type: "string", description: "查询词" }, abstain: { type: "boolean", description: "无证据时返回空，默认 true；传 false 回退旧行为" }, top: { type: "integer", minimum: 1, maximum: 50, description: "返回条数，默认 5" }, since: { type: "string", description: "起始日期（含），YYYY-MM-DD 或 ISO" }, until: { type: "string", description: "截止日期（含），YYYY-MM-DD 或 ISO" }, scope: { type: "string", enum: ["global", "workspace"] }, domain: { type: "string", enum: ["project", "preference", "knowledge"], description: "显式单域检索（覆盖常驻两域）" }, cross_domain: { type: "boolean", description: "显式跨域检索" } }, required: ["query"] } },
-  { name: "store_memory", description: "创建提纯候选；必须提供 sourceRef 和 confidence，不会直接写入活跃记忆", inputSchema: { type: "object", properties: { content: { type: "string" }, kind: { type: "string", enum: ["term", "decision", "preference", "rule", "correction", "tool_fact", "checkpoint"] }, sourceRef: { type: "string", description: "原始事件或工具结果指针" }, sourceKind: { type: "string", enum: ["user_said", "assistant_said", "told", "imagined", "inferred", "tool"] }, confidence: { type: "number", minimum: 0, maximum: 1 }, situation: { type: "string" }, scope: { type: "string", enum: ["global", "workspace"] }, actor: { type: "string" } }, required: ["content", "sourceRef", "confidence"] } },
+  { name: "store_memory", description: "创建提纯候选；必须提供 sourceRef，不会直接写入活跃记忆", inputSchema: { type: "object", properties: { content: { type: "string" }, kind: { type: "string", enum: ["term", "decision", "preference", "rule", "correction", "tool_fact", "checkpoint"] }, sourceRef: { type: "string", description: "原始事件或工具结果指针" }, sourceKind: { type: "string", enum: ["user_said", "assistant_said", "told", "imagined", "inferred", "tool"] }, scope: { type: "string", enum: ["global", "workspace"] }, actor: { type: "string" } }, required: ["content", "sourceRef"] } },
   { name: "list_candidates", description: "列出提纯候选；不读取原始事件正文", inputSchema: { type: "object", properties: { state: { type: "string", enum: ["candidate", "confirmed", "rejected", "conflict"] } } } },
   { name: "review_candidates", description: "按审阅状态列出候选摘要，带分组/排序/去重提示（与 CLI domains candidate list 对齐）；默认只列待审，不读取原始事件正文", inputSchema: { type: "object", properties: { status: { type: "string", enum: ["pending", "deferred", "confirmed", "rejected", "conflict", "all"] }, sort: { type: "string", enum: ["created", "updated", "domain", "status"], description: "排序口径，默认 created" } } } },
   { name: "candidate_source", description: "读取候选的来源摘要；只有显式 expand=true 才返回受字节预算限制的事件流", inputSchema: { type: "object", properties: { candidateId: { type: "string" }, expand: { type: "boolean" }, bytes: { type: "integer", minimum: 2000, maximum: 8000 } }, required: ["candidateId"] } },
@@ -362,7 +347,7 @@ const TOOLS = [
   { name: "reject_candidates", description: "拒绝候选但保留候选和历史记录", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 }, actor: { type: "string" }, userConfirmed: { type: "boolean", description: "三域候选写操作必须显式传 true" } }, required: ["candidateIds"] } },
   { name: "log_turn", description: "写强制入口：从 transcript 派生 daily 条目（幂等）", inputSchema: { type: "object", properties: { transcript: { type: "string" }, session: { type: "string" } }, required: ["transcript"] } },
   { name: "classify_candidate", description: "给待审候选明确归类（primary_domain）；归类后才能确认，写入链在 MCP 内闭环（不必切 CLI）", inputSchema: { type: "object", properties: { candidateId: { type: "string" }, domain: { type: "string", enum: ["project", "preference", "knowledge"], description: "主域" }, domains: { type: "string", description: "可选，逗号分隔多域" }, actor: { type: "string" }, userConfirmed: { type: "boolean", description: "必须显式传 true" } }, required: ["candidateId", "domain", "userConfirmed"] } },
-  { name: "list_memories", description: "枚举旧 lane 与三域活跃记忆；默认常驻 project(workspace)+preference(global)", inputSchema: { type: "object", properties: { scope: { type: "string", enum: ["global", "workspace"] }, status: { type: "string", enum: VALID_STATUS }, domain: { type: "string", enum: ["project", "preference", "knowledge"] }, cross_domain: { type: "boolean" } } } },
+  { name: "list_memories", description: "枚举三域活跃记忆（旧 lane 已封存）；默认常驻 project(workspace)+preference(global)", inputSchema: { type: "object", properties: { scope: { type: "string", enum: ["global", "workspace"] }, domain: { type: "string", enum: ["project", "preference", "knowledge"] }, cross_domain: { type: "boolean" } } } },
   { name: "verify_memory", description: "全库审计报告（噪音率/索引一致性/待修条目）", inputSchema: { type: "object", properties: {} } },
   { name: "get_current_state", description: "读取跨窗口接力状态（目标/进度/决定/阻塞/下一步）", inputSchema: { type: "object", properties: {} } },
   { name: "get_recovery_context", description: "读取低 Token 回复规则与当前状态恢复胶囊", inputSchema: { type: "object", properties: {} } },

@@ -134,7 +134,7 @@ Any host does four things: write unified events, read on demand, promote the can
 
 | Option | Meaning |
 |---|---|
-| **MCP** | 17 tools; the cross-host standard entry |
+| **MCP** | 18 tools; the cross-host standard entry |
 | **Host adapter** | In-session ingestion and task-start injection, no background process (reference implementations per host) |
 | **Host hooks** | The host calls CP at session start, turn end, after compaction and similar moments |
 | **Adapters** | Convert transcripts, JSONL or manual input into unified events |
