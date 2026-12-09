@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { recordFallback } from "./failopen.js";
 
 const STANDARD = /^(?:events\.db:)?cp-evt-v2:([a-f0-9]{32})$/i;
 const LEGACY = /^(?:events\.db:)?([A-Za-z0-9_-]+):(-?\d+)$/;
@@ -28,7 +29,7 @@ export function sourceVisibility(root) {
       const col = (name, fallback) => fields.has(name) ? name : `${fallback} AS ${name}`;
       const redacted = new Set();
       const legacyRedacted = new Set();
-      for (const row of db.prepare("SELECT mid, content FROM events WHERE instance='redact'").iterate()) {
+      for (const row of db.prepare("SELECT mid, content FROM events WHERE instance='redact'").all()) {
         const mid = String(row.mid);
         if (!mid.startsWith("redact:")) continue;
         const tail = mid.slice(7);
@@ -43,7 +44,7 @@ export function sourceVisibility(root) {
       const query = `SELECT instance, mid, ts, ${col("sensitive", "0")}, ${col("scope", "'workspace'")}, role,
         ${col("tool_calls", "NULL")}, ${col("tool_name", "NULL")}, ${col("source_ref", "NULL")},
         length(trim(content)) > 0 AS has_body FROM events WHERE instance NOT IN ('redact', 'purge-audit')`;
-      for (const row of db.prepare(query).iterate()) {
+      for (const row of db.prepare(query).all()) {
         const key = `${row.instance}\0${row.mid}`;
         const blocked = Number(row.sensitive ?? 0) !== 0 || sensitiveSourceMetadata(row) || withdrawn.has(key) || redacted.has(`${row.instance}:${row.mid}`) || legacyRedacted.has(String(row.mid));
         if (blocked && row.ts) {
@@ -64,7 +65,9 @@ export function sourceVisibility(root) {
           }
         }
       }
-    } catch {
+    } catch (error) {
+      // 加载失败时锚点卡会不可见（fail-closed 保隐私）；必须计数暴露，不允许静默降级（2026-11-19 定案）。
+      recordFallback("source-visibility", String(error?.message || error).slice(0, 120));
       standard.clear();
       legacy.clear();
       blockedDays.clear();

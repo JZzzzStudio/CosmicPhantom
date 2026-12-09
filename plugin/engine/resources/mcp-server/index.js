@@ -51,7 +51,7 @@ let instanceAuth = null;
 try { instanceAuth = await import("../../lib/instance-auth.js"); } catch {}
 const AGENT = instanceAuth ? instanceAuth.resolveAgent(undefined, process.argv.slice(2)) : "unknown";
 const FORCED_READ_ONLY = process.argv.includes("--read-only");
-const WRITE_TOOLS = new Set(["store_memory", "edit_candidate", "defer_candidates", "resume_candidates", "confirm_candidates", "reject_candidates", "log_turn", "update_current_state"]);
+const WRITE_TOOLS = new Set(["store_memory", "classify_candidate", "edit_candidate", "defer_candidates", "resume_candidates", "confirm_candidates", "reject_candidates", "log_turn", "update_current_state"]);
 function writeGate() {
   if (FORCED_READ_ONLY) return { ok: false, code: "READ_ONLY_SESSION", error: "当前 MCP 会话只读" };
   if (!instanceAuth) {
@@ -203,9 +203,13 @@ function confirmCandidatesTool(params) {
   const nonDomain = ids.filter((id) => !isDomainCandidate(id));
   if (nonDomain.length) return text(`候选不存在或已封存（旧存储已归档，仅三域候选可确认）: ${nonDomain.join(", ")}`, true);
   if (params.userConfirmed !== true) return domainConfirmationRequired();
-  if (typeof params.previewHash !== "string" || !/^[a-f0-9]{64}$/i.test(params.previewHash)) return text("三域候选确认需要 64 位 previewHash", true);
+  const hashMap = params.previewHashes && typeof params.previewHashes === "object" && !Array.isArray(params.previewHashes) ? params.previewHashes : null;
+  const single = typeof params.previewHash === "string" && /^[a-f0-9]{64}$/i.test(params.previewHash) ? params.previewHash : null;
+  if (!hashMap && !single) return text("三域候选确认需要 previewHash（单候选指纹）或 previewHashes（候选 ID→指纹映射，批量确认用）", true);
   const results = ids.map((id) => {
-    const r = callDomainCandidate(["confirm", "--id", id, "--preview-hash", params.previewHash, "--actor", actor, "--user-confirmed"]);
+    const hash = hashMap ? hashMap[id] : single;
+    if (typeof hash !== "string" || !/^[a-f0-9]{64}$/i.test(hash)) return { id, ok: false, error: "缺少该候选的 64 位 previewHash（批量确认请传 previewHashes 映射）" };
+    const r = callDomainCandidate(["confirm", "--id", id, "--preview-hash", hash, "--actor", actor, "--user-confirmed"]);
     return { id, ok: r.ok, ...(r.ok ? r.data : { error: r.error }) };
   });
   return domainAggregate(results);
@@ -263,6 +267,22 @@ function previewCandidateConfirmationTool(params) {
   if (nonDomain.length) return text(`候选不存在或已封存（旧存储已归档）: ${nonDomain.join(", ")}`, true);
   const r = callDomainCandidate(["preview", "--ids", ids.join(",")]);
   return r.ok ? text(JSON.stringify(r.data, null, 2)) : text(r.error, true);
+}
+
+// 归类工具（2026-12-09 点8）：补 MCP 写入链断点——store 候选后须在 MCP 内归类才能确认，不再迫切 CLI。
+function classifyCandidateTool(params) {
+  const id = String(params.candidateId || "").trim();
+  const actor = candidateActor(params.actor);
+  if (!actor) return text("actor 非法：不能为空、不能包含换行且不超过 120 字符", true);
+  if (!id) return text("candidateId 不能为空", true);
+  if (!isDomainCandidate(id)) return text(`候选不存在或已封存（旧存储已归档）: ${id}`, true);
+  if (params.userConfirmed !== true) return domainConfirmationRequired();
+  const dom = String(params.domain || "").trim();
+  if (!["project", "preference", "knowledge"].includes(dom)) return text("domain 必须是 project/preference/knowledge", true);
+  const args = ["classify", "--id", id, "--domain", dom, "--actor", actor, "--user-confirmed"];
+  if (params.domains) args.push("--domains", String(params.domains));
+  const r = callDomainCandidate(args);
+  return r.ok ? text(JSON.stringify(r.data, null, 2)) : text(r.error || "归类失败", true);
 }
 
 // 路径边界校验（v3.0 §5.2 安全边界）：path 类参数只允许落在 baseDir 内，
@@ -338,9 +358,10 @@ const TOOLS = [
   { name: "defer_candidates", description: "暂缓候选审阅；不会激活候选", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 }, actor: { type: "string" }, userConfirmed: { type: "boolean", description: "三域候选写操作必须显式传 true" } }, required: ["candidateIds"] } },
   { name: "resume_candidates", description: "恢复暂缓候选为待审；不会激活候选", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 }, actor: { type: "string" }, userConfirmed: { type: "boolean", description: "三域候选写操作必须显式传 true" } }, required: ["candidateIds"] } },
   { name: "preview_candidate_confirmation", description: "对候选集合做完整确认预检并返回预览指纹；不激活候选", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 } }, required: ["candidateIds"] } },
-  { name: "confirm_candidates", description: "显式确认候选并批量物化为活跃记忆；推荐先预览，再传 previewHash，预览失效时整批拒绝", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 }, all: { type: "boolean" }, previewHash: { type: "string", description: "preview_candidate_confirmation 返回的指纹；传入后启用严格预检" }, actor: { type: "string" }, userConfirmed: { type: "boolean", description: "三域候选写操作必须显式传 true" } } } },
+  { name: "confirm_candidates", description: "显式确认候选并批量物化为活跃记忆；推荐先预览，再传 previewHash，预览失效时整批拒绝", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 }, all: { type: "boolean" }, previewHash: { type: "string", description: "单候选确认指纹；批量确认请改传 previewHashes" }, previewHashes: { type: "object", description: "候选 ID→各自预览指纹的映射；批量确认必须逐候选对应", additionalProperties: { type: "string" } }, actor: { type: "string" }, userConfirmed: { type: "boolean", description: "三域候选写操作必须显式传 true" } } } },
   { name: "reject_candidates", description: "拒绝候选但保留候选和历史记录", inputSchema: { type: "object", properties: { candidateIds: { type: "array", items: { type: "string" }, minItems: 1 }, actor: { type: "string" }, userConfirmed: { type: "boolean", description: "三域候选写操作必须显式传 true" } }, required: ["candidateIds"] } },
   { name: "log_turn", description: "写强制入口：从 transcript 派生 daily 条目（幂等）", inputSchema: { type: "object", properties: { transcript: { type: "string" }, session: { type: "string" } }, required: ["transcript"] } },
+  { name: "classify_candidate", description: "给待审候选明确归类（primary_domain）；归类后才能确认，写入链在 MCP 内闭环（不必切 CLI）", inputSchema: { type: "object", properties: { candidateId: { type: "string" }, domain: { type: "string", enum: ["project", "preference", "knowledge"], description: "主域" }, domains: { type: "string", description: "可选，逗号分隔多域" }, actor: { type: "string" }, userConfirmed: { type: "boolean", description: "必须显式传 true" } }, required: ["candidateId", "domain", "userConfirmed"] } },
   { name: "list_memories", description: "枚举旧 lane 与三域活跃记忆；默认常驻 project(workspace)+preference(global)", inputSchema: { type: "object", properties: { scope: { type: "string", enum: ["global", "workspace"] }, status: { type: "string", enum: VALID_STATUS }, domain: { type: "string", enum: ["project", "preference", "knowledge"] }, cross_domain: { type: "boolean" } } } },
   { name: "verify_memory", description: "全库审计报告（噪音率/索引一致性/待修条目）", inputSchema: { type: "object", properties: {} } },
   { name: "get_current_state", description: "读取跨窗口接力状态（目标/进度/决定/阻塞/下一步）", inputSchema: { type: "object", properties: {} } },
@@ -397,6 +418,9 @@ function buildInstructions() {
       parts.push(st.revision === 0 && !st.objective && !st.summary
         ? "接力状态尚未建立（revision 0）"
         : `【宇宙幻影接力状态 revision ${st.revision}】`);
+      // F-B（2026-12-09）：instructions 只在 MCP initialize 时生成一次，宿主复用连接期间不刷新。
+      // 滞后无法从服务端消除，只能显式声明生成时刻，让消费方能识别陈旧块。
+      parts.push(`（本块生成于 ${new Date().toISOString()}；连接复用期间不自动刷新，可能滞后——以 AUTHORITY.md §0 与 get_current_state 实时读取为准）`);
       // 2026-12-02：改走唯一渲染器，取消“只取 2 条”与“决定塞入常驻”。
       const block = renderStateBlock(st, { quota: 700, sections: ["nextActions", "blockers", "completed"], freshness: true, root: ROOT });
       if (block.text) parts.push(block.text);
@@ -457,6 +481,7 @@ function handle(method, params, id) {
         }
         if (name === "recall_memory") result = recallMemory(args);
         else if (name === "store_memory") result = storeMemory(args);
+        else if (name === "classify_candidate") result = classifyCandidateTool(args);
         else if (name === "list_candidates") result = listCandidatesTool(args);
         else if (name === "review_candidates") result = reviewCandidatesTool(args);
         else if (name === "candidate_source") result = candidateSourceTool(args);

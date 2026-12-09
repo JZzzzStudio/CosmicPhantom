@@ -28,6 +28,7 @@ import { join, dirname, basename, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { listMemoryFiles, listMemoryEntries, findEntry, appendEntry, mutateEntryById, bucketStats, loadMemoryDocs, normalizeText, readMemoryMeta, retrieveMemories, retrieveMemoriesHybrid, scoreMemoryDocs, tokenize, truncateUtf8, visibleLegacyEntries } from "./memory-retrieval.js";
 import { assertSourceVisible, sourceVisibility, sourcesVisible } from "./lib/source-visibility.js";
 // link-graph 已下线（2026-12-03）；ref-hunt 只需要这一个纯函数。
@@ -82,7 +83,7 @@ let memoryDomains = null;
 try { memoryDomains = await import("./memory-domains.js"); } catch {}
 let memoryFeedback = null;
 try { memoryFeedback = await import("./lib/memory-feedback.js"); } catch {}
-import { summarize as failopenSummarize, FAILOPEN_THRESHOLDS } from "./lib/failopen.js";
+import { summarize as failopenSummarize, FAILOPEN_THRESHOLDS, recordFallback } from "./lib/failopen.js";
 // P3-02（2026-12-01）：状态读法与 TTL 判据收敛到唯一真源。
 //   此前 verify/recall 各自 JSON.parse 绕过校验，且 TTL 键公式与写入侧各存一份（口径分叉即静默全绿）。
 import { loadCurrentState } from "./current-state.js";
@@ -130,6 +131,13 @@ function resolveRoot() {
     if (existsSync(pkg) && JSON.parse(readFileSync(pkg, "utf8")).name === "cosmic-phantom") return cwd;
   } catch { /* 读不到就当不是引擎仓 */ }
   return DEFAULT_HOME_ROOT;
+}
+// 运行时自愈：binaries.manifest 锁定 Node v22.12.0，该版本 node:sqlite 需 --experimental-sqlite 旗标。
+// 缺旗标时 sourceVisibility 读不到 events.db，锚点卡会静默不可见；以同参数重 exec 自身补齐旗标。
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url) &&
+    !process.argv.includes("--experimental-sqlite") && !process.getBuiltinModule("node:sqlite")) {
+  const child = spawnSync(process.execPath, ["--experimental-sqlite", resolve(process.argv[1]), ...process.argv.slice(2)], { stdio: "inherit", env: process.env });
+  process.exit(child.status ?? 1);
 }
 const ROOT = resolveRoot();
 // 引擎代码与实例数据可分离：打包插件从 engine/ 取模块，--root 只指向实例数据。
@@ -1333,11 +1341,21 @@ function cmdVerify() {
   } catch (error) {
     relayInfo = { error: String(error.message || error).slice(0, 120) };
   }
+  // 9 对账（2026-12-09）：总清单↔卡库漂移接进日常体检。authority verifyTree 已存在（活跃卡未进树/树条目非活跃/哈希/计数报红），
+  //   此处子进程调用接进 cmdVerify（wrap-up 步1），重铸失败静默滞后不再漏检。空实例（无 AUTHORITY.md）跳过，不报假故障。
+  let authorityTree = null;
+  if (existsSync(join(ROOT, "AUTHORITY.md"))) {
+    try {
+      const ar = spawnSync(NODE_BIN, ["--experimental-sqlite", join(ENGINE_ROOT, "authority.js"), "verify", "--root", ROOT], { encoding: "utf8", timeout: 60000 });
+      authorityTree = JSON.parse(ar.stdout);
+      if (authorityTree && authorityTree.ok === false) stale.push(`[authority] 总清单与卡库不一致 ${(authorityTree.errors || []).length} 处：${(authorityTree.errors || []).slice(0, 2).join("；")}`);
+    } catch (e) { authorityTree = { ok: false, errors: ["authority verify 调用失败: " + String(e.message || e).slice(0, 120)] }; stale.push("[authority] 总清单对账调用失败"); }
+  }
   // P1-06-1：空实例的缺失型报告移入 setupHints（不是故障）；有数据的实例一律照常报。
   const SETUP_PATTERNS = [/^压缩恢复健康门红（manifest=missing；/];
   const setupHints = uninitialized ? stale.filter(s => SETUP_PATTERNS.some(p => p.test(s))) : [];
   const effectiveStale = uninitialized ? stale.filter(s => !SETUP_PATTERNS.some(p => p.test(s))) : stale;
-  out({ auditedAt: new Date().toISOString(), mode: MODE, root: ROOT, domains: domainsInfo, relay: relayInfo, semantic: semanticInfo, total: entries.length, fields: { cards: entries.length, situation: situationCount, entities: entitiesCount, epistemic: epistemicDist, correctionsTop, conflicts: conflictCards.length, conflictIds: conflictCards.slice(0, 5) }, noise, empty, legacy, noiseRate: entries.length ? +(noise / entries.length).toFixed(3) : 0, bad: bad.slice(0, 20), stale: effectiveStale, lastEventTs, uninitialized, setupHints, indexDrift: drift, indexHint: drift ? "索引与真源不一致，运行 index 重建" : undefined, absorption, injections, candidates: candidateInfo, sync: syncInfo, work: workInfo, map: mapInfo, failopen: failopenInfo, privacy: privacyInfo });
+  out({ auditedAt: new Date().toISOString(), mode: MODE, root: ROOT, domains: domainsInfo, relay: relayInfo, semantic: semanticInfo, total: entries.length, fields: { cards: entries.length, situation: situationCount, entities: entitiesCount, epistemic: epistemicDist, correctionsTop, conflicts: conflictCards.length, conflictIds: conflictCards.slice(0, 5) }, noise, empty, legacy, noiseRate: entries.length ? +(noise / entries.length).toFixed(3) : 0, bad: bad.slice(0, 20), stale: effectiveStale, lastEventTs, uninitialized, setupHints, indexDrift: drift, indexHint: drift ? "索引与真源不一致，运行 index 重建" : undefined, absorption, injections, candidates: candidateInfo, sync: syncInfo, work: workInfo, map: mapInfo, failopen: failopenInfo, privacy: privacyInfo, authority: authorityTree });
 }
 
 function cmdDistill(days = 30, dryRun = false) {
@@ -1745,11 +1763,11 @@ function refreshAuthority(result) {
   };
   try {
     const script = join(ENGINE_ROOT, "authority.js");
-    if (!existsSync(script)) return;
+    if (!existsSync(script)) { recordFallback("authority.refresh", "script-missing"); return; }
     const run = spawnSync(NODE_BIN, ["--experimental-sqlite", script, "build", "--root", ROOT], { encoding: "utf8", timeout: 60000 });
-    if (run.status !== 0) log(`build 失败: ${String(run.stderr || run.stdout || "").replace(/\s+/g, " ").slice(-200)}`);
+    if (run.status !== 0) { const reason = String(run.stderr || run.stdout || "").replace(/\s+/g, " ").slice(-200); log(`build 失败: ${reason}`); recordFallback("authority.refresh", "build-failed:" + reason.slice(0, 80)); }
   } catch (error) {
-    log(`build 异常: ${String(error?.message || error).slice(0, 200)}`);
+    const reason = String(error?.message || error).slice(0, 200); log(`build 异常: ${reason}`); recordFallback("authority.refresh", "build-error:" + reason.slice(0, 80));
   }
 }
 

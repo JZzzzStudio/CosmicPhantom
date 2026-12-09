@@ -18,7 +18,7 @@
     "plugin:test": "node --test tests/launcher-agent-test.cjs && node tests/plugin-p0-test.mjs",
     "plugin:health": "node plugin/launcher.cjs health",
     "test:memory-domains": "node tests/memory-domains-integration-test.js",
-    "test": "node --experimental-sqlite tests/candidate-distill-events-test.mjs && node tests/candidate-review-test.js && npm run test:memory-domains && node tests/correction-sandbox-test.mjs && node tests/abstain-test.mjs && node --experimental-sqlite tests/export-redact-test.js && node --experimental-sqlite tests/event-exit-test.js && npm run plugin:test && node tests/legacy-seal-test.mjs && node tests/empty-instance-test.cjs --packed-engine",
+    "test": "node --experimental-sqlite tests/candidate-distill-events-test.mjs && node tests/candidate-review-test.js && npm run test:memory-domains && node tests/correction-sandbox-test.mjs && node tests/abstain-test.mjs && node tests/always-inject-test.mjs && node --experimental-sqlite tests/source-visibility-runtime-test.mjs && node tests/state-render-newest-first-test.mjs && node tests/state-discipline-test.mjs && node tests/mcp-classify-test.mjs && node tests/authority-reconcile-test.mjs && node --experimental-sqlite tests/export-redact-test.js && node --experimental-sqlite tests/event-exit-test.js && npm run plugin:test && node tests/legacy-seal-test.mjs && node tests/empty-instance-test.cjs --packed-engine",
     "ci": "node scripts/ci.cjs"
   },
   "dependencies": {

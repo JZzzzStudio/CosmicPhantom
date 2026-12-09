@@ -20,18 +20,25 @@ const MAX_STRING = 4000;
 // 文件安全上限，不是内容规则（2026-12-02）：待办/阻塞的“条数上限”属于编辑决策，已移除；
 //   这里只防止异常调用把状态文件写成不可读的巨型数组。
 const MAX_ITEMS = 500;
-// 内容纪律(2026-08-17 定,2026-08-29 实装字节级硬校验;2026-09-09 summary 改字符制 ≤100 字):防注入膨胀。
+// 内容纪律(2026-08-17 定,2026-08-29 字节级硬校验,2026-09-09 summary 用户拍板放宽 100 字,2026-12-09 P-K 统一字节制+超限截断声明+预算联动):防注入膨胀。
 //   只校验 patch 传入的字段——存量超标不阻塞不相关字段的 update。
-//   单位:summary 按字符(中英同权,100 字≈300B,用户拍板放宽);objective 按字节(250B)。
+//   单位:summary 字符制 1000 字(2026-12-09 用户放开,只摘要);objective 250B;doneWhen/verifyCmd 240B(字节制)。
+//   写侧超限截断+显式标记(不拒收);读侧开场预算分配由 lib/state-render.js(header 让位+每段最新保底)——两层联动均不静默。细节落 pro/,状态栏一行结论+指针。
 // 2026-12-07 加 doneWhen/verifyCmd（T2 实证）：5 题接力测试里「完成判定」「验证方式」只能答 UNKNOWN——
 //   目标只有一句话，没有可检查的验收条件；这两个字段是“可执行”与“读起来连贯”的分界。
 const DISCIPLINE = {
-  summary: { unit: "chars", max: 100 },
+  summary: { unit: "chars", max: 1000 },
   objective: { unit: "bytes", max: 250 },
   doneWhen: { unit: "bytes", max: 240 },
   verifyCmd: { unit: "bytes", max: 240 },
 };
 const byteLen = (s) => Buffer.byteLength(s, "utf8");
+function truncateBytes(s, max) {
+  if (byteLen(s) <= max) return s;
+  let out = "";
+  for (const ch of String(s)) { if (byteLen(out + ch) > max) break; out += ch; }
+  return out;
+}
 
 export function emptyState() {
   return {
@@ -143,8 +150,13 @@ function normalizePatch(patch) {
   for (const [field, rule] of Object.entries(DISCIPLINE)) {
     if (field in normalized) {
       const size = rule.unit === "bytes" ? byteLen(normalized[field]) : Array.from(normalized[field]).length;
-      const limitLabel = rule.unit === "bytes" ? `${rule.max}B` : `${rule.max} 字`;
-      if (size > rule.max) throw new Error(`content discipline: ${field} is ${size} ${rule.unit} > ${limitLabel} limit (one-line conclusion + pointer, details go to memories/daily)`);
+      if (size > rule.max) {
+        // 超限自动截断＋显式声明（不静默、不拒收）：留 3 个字符/字节给省略号；一行结论＋指针，细节放 pro/。
+        const kept = rule.unit === "bytes" ? truncateBytes(normalized[field], rule.max - 3) : Array.from(normalized[field]).slice(0, rule.max - 3).join("");
+        normalized[field] = kept + "...";
+        const unitLabel = rule.unit === "bytes" ? "B" : " 字";
+        console.error(`[content-discipline] ${field} ${size}${unitLabel} 超 ${rule.max}${unitLabel}，已截断标记...；状态栏一行结论＋指针，细节放 pro/`);
+      }
     }
   }
   return normalized;

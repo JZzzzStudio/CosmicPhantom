@@ -4,6 +4,6 @@
   "memoryTop": 2,
   "memoryBytes": 1200,
   "warnAt": 0.9,
-  "alwaysInject": ["direct-46465d692150e47f8e7991a8-v1"],
-  "alwaysInjectBytes": 6000
+  "alwaysInject": [{ "domain": "preference", "select": "all-active" }],
+  "alwaysInjectBytes": 9000
 }

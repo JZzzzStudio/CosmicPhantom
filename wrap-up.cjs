@@ -8,8 +8,9 @@
  *   ③current-state update(--patch-file 传入时执行,revision 自动读取;无 patch 跳过并提示)
  *   ④update-snapshot(刷新 AGENTS.md 快照)
  *   ⑤maintain(index+distill+project-version+mirror)
+ *   ⑤b check-plugin(引擎副本漂移守卫;2026-12-09 故障注入实证报红)
  *   ⑥resume-context refresh(注入清单与当前文件对齐;fail-open)
- *   标号与实际步数一致；2026-12-03 删除 change-ledger 后共 6 步。
+ *   标号与实际步数一致；2026-12-03 删除 change-ledger、2026-12-09 计 ⑤b 后共 7 步。
  *
  * 用法(便携 node,需 --experimental-sqlite):
  *   node --experimental-sqlite wrap-up.cjs --root <root> [--actor agent] [--patch-file patch.json] [--skip-state]

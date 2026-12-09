@@ -829,11 +829,12 @@ export function residentDomainDocs(root, options = {}) {
   const crossDomain = options.crossDomain === true || options.cross_domain === true;
   const requested = options.domain === undefined || options.domain === null || options.domain === "" ? null : domain(options.domain);
   if (requested && crossDomain) fail("domain 与 cross_domain 不能同时指定", "INVALID_ARGS");
+  // domain 与 scope 正交：显式域/跨域未传 scope 时不做 scope 过滤（原默认 workspace 会静默漏掉 global 偏好卡）。
   const lanes = requested || crossDomain
-    ? [{ domain: requested, scope: scope(options.scope === undefined ? "workspace" : options.scope), primaryOnly: false }]
+    ? [{ domain: requested, scope: options.scope === undefined ? null : scope(options.scope), primaryOnly: false }]
     : [{ domain: "project", scope: "workspace", primaryOnly: true }, { domain: "preference", scope: "global", primaryOnly: true }];
   const docs = activeDomainDocs(root, entity => lanes.some(lane =>
-    entity.scope === lane.scope && (lane.domain === null ||
+    (lane.scope === null || entity.scope === lane.scope) && (lane.domain === null ||
       (lane.primaryOnly ? entity.primary_domain === lane.domain : entity.domains.includes(lane.domain)))));
   return { docs, mode: crossDomain ? "cross" : requested ? "explicit" : "resident", domain: requested, crossDomain };
 }
